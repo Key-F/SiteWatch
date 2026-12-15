@@ -105,7 +105,7 @@ public final class MainActivity extends Screen {
     @Override public void onResume() {
         super.onResume();
         schedulerError = !Scheduler.sync(this, false);
-        Runner.listener = () -> { if (!inDetail()) render(); };
+        Runner.listener = () -> { if (!inDetail() && tab != 2) render(); };
         render();
         if (ResultNotifications.permissionMissing(this)
                 && !getPreferences(MODE_PRIVATE).getBoolean("notificationsAsked", false)) {
@@ -403,39 +403,14 @@ public final class MainActivity extends Screen {
         tap(battery, 18, () -> BatteryGuide.show(this));
         LinearLayout network = panel(body, 12);
         text(network, "Только мобильная сеть", 17, INK, true, 0);
-        text(network, "Для сайтов и снимков используется SIM, выбранная в Android для интернета. Если мобильная сеть недоступна, проверка будет пропущена с записью в журнале. Wi‑Fi можно оставить включённым.", 14, MUTED, false, 7);
+        text(network, "Для сайтов и снимков используется SIM, выбранная в Android для интернета. Wi‑Fi можно оставить включённым. Без мобильной сети в журнале появится пропуск. VPN может блокировать прямое подключение.", 14, MUTED, false, 7);
         text(body, "Дни и время", 19, INK, true, 22);
-        text(body, "Выберите дни и нажмите на время справа, чтобы его изменить.", 14, MUTED, false, 7);
+        text(body, "«+» добавляет ещё одну проверку. Нажмите на время, чтобы изменить или удалить его.", 14, MUTED, false, 7);
         LinearLayout week = panel(body, 12);
         pad(week, 12, 6);
         for (int i = 0; i < 7; i++) {
-            int d = i;
             if (i > 0) divider(week, 0);
-            LinearLayout row = line(week, group(true), 0);
-            row.setMinimumHeight(dp(56));
-            CheckBox day = flex(row, new CheckBox(this), 0);
-            day.setText(Plan.FULL[i]); day.setTextSize(15);
-            day.setTextColor(p.selected(i) ? INK : MUTED);
-            day.setChecked(p.selected(i));
-            day.setMinHeight(dp(48));
-            day.setOnClickListener(v -> {
-                if (!day.isChecked() && Integer.bitCount(p.days) == 1) {
-                    day.setChecked(true);
-                    toast("Оставьте хотя бы один день или выключите фоновую проверку");
-                    return;
-                }
-                p.days ^= 1 << d;
-                save(p);
-            });
-            TextView time = put(row, label(Plan.time(p.minutes[i]), 16, p.selected(i) ? GREEN : MUTED, true), WRAP, WRAP, 4, 0, 0);
-            time.setBackground(shape(p.selected(i) ? TINT : PAPER, 12));
-            pad(time, 13, 11);
-            time.setContentDescription(Plan.FULL[i] + ", изменить время " + time.getText());
-            tap(time, 12, () -> new TimePickerDialog(this, (view, hour, minute) -> {
-                p.minutes[d] = hour * 60 + minute;
-                p.days |= 1 << d;
-                save(p);
-            }, p.minutes[d] / 60, p.minutes[d] % 60, true).show());
+            new DayRow(week, p, i);
         }
         LinearLayout shots = panel(body, 16);
         Switch preview = line(shots, new Switch(this), 0);
@@ -447,9 +422,97 @@ public final class MainActivity extends Screen {
         text(body, "Изменения сохраняются сразу. В режиме энергосбережения Android может отложить проверку.", 14, MUTED, false, 16);
     }
 
+    /** Keep the checkbox, sibling days and switches attached when a time changes. */
+    private final class DayRow {
+        private final Plan plan;
+        private final int day;
+        private final CheckBox check;
+        private final LinearLayout slots;
+
+        DayRow(LinearLayout week, Plan plan, int day) {
+            this.plan = plan;
+            this.day = day;
+            LinearLayout row = line(week, group(true), 0);
+            row.setGravity(Gravity.TOP);
+            pad(row, 0, 4);
+            check = flex(row, new CheckBox(MainActivity.this), 0);
+            check.setText(Plan.FULL[day]);
+            check.setTextSize(15);
+            check.setMinHeight(dp(48));
+            check.setOnClickListener(v -> {
+                if (!check.isChecked() && Integer.bitCount(plan.days) == 1) {
+                    check.setChecked(true);
+                    toast("Оставьте хотя бы один день или выключите фоновую проверку");
+                    return;
+                }
+                if (check.isChecked()) plan.days |= 1 << day;
+                else plan.days &= ~(1 << day);
+                updateSelection();
+                save(plan);
+            });
+            slots = put(row, group(false), WRAP, WRAP, 2, 0, 0);
+            iconButton(row, R.drawable.ic_plus, Plan.FULL[day] + ", добавить время", GREEN,
+                    () -> edit(-1));
+            updateTimes();
+        }
+
+        private void updateTimes() {
+            slots.removeAllViews();
+            for (int minute : plan.times(day)) {
+                TextView time = line(slots, label(Plan.time(minute), 16, GREEN, true),
+                        slots.getChildCount() == 0 ? 0 : 5);
+                time.setGravity(Gravity.CENTER);
+                time.setMinHeight(dp(48));
+                time.setContentDescription(Plan.FULL[day] + ", изменить время " + time.getText());
+                tap(time, 12, () -> edit(minute));
+            }
+            updateSelection();
+        }
+
+        private void updateSelection() {
+            boolean on = plan.selected(day);
+            check.setChecked(on);
+            check.setTextColor(on ? INK : MUTED);
+            for (int i = 0; i < slots.getChildCount(); i++) {
+                TextView time = (TextView) slots.getChildAt(i);
+                time.setTextColor(on ? GREEN : MUTED);
+                time.setBackground(shape(on ? TINT : PAPER, 12));
+                pad(time, 12, 9);
+            }
+        }
+
+        private void edit(int old) {
+            int[] values = plan.times(day);
+            int initial = old;
+            if (initial < 0) {
+                initial = (values[values.length - 1] + 60) % 1440;
+                if (values.length == 1440) { toast("Все минуты дня уже выбраны"); return; }
+                while (java.util.Arrays.binarySearch(values, initial) >= 0) initial = (initial + 1) % 1440;
+            }
+            TimePickerDialog picker = new TimePickerDialog(MainActivity.this, (view, hour, minute) -> {
+                int next = hour * 60 + minute;
+                boolean valid = old < 0 ? plan.addTime(day, next) : plan.changeTime(day, old, next);
+                if (!valid) { toast("На " + Plan.time(next) + " уже назначена проверка"); return; }
+                plan.days |= 1 << day;
+                updateTimes();
+                save(plan);
+            }, initial / 60, initial % 60, true);
+            if (old >= 0 && values.length > 1) {
+                picker.setButton(AlertDialog.BUTTON_NEUTRAL, "Удалить", (dialog, which) -> {
+                    if (plan.removeTime(day, old)) {
+                        updateTimes();
+                        save(plan);
+                    }
+                });
+            }
+            picker.show();
+        }
+    }
+
     private void save(Plan plan) {
+        boolean previousError = schedulerError;
         schedulerError = !Scheduler.save(this, plan);
-        render();
+        if (tab != 2 || schedulerError != previousError) render();
         if (schedulerError) toast("Не удалось запланировать проверку");
     }
 

@@ -139,7 +139,7 @@ public final class Probe {
                     c.setUseCaches(false);
                     c.setConnectTimeout(timeLeft(start));
                     c.setReadTimeout(timeLeft(start));
-                    c.setRequestProperty("User-Agent", "SiteWatch/1.3");
+                    c.setRequestProperty("User-Agent", "SiteWatch/1.4");
                     c.setRequestProperty("Cache-Control", "no-cache");
                     c.setRequestProperty("Accept-Encoding", "gzip");
                     c.setRequestProperty("Connection", "close");
@@ -188,9 +188,28 @@ public final class Probe {
         } catch (SecurityException ex) {
             issue = "Система запретила подключение";
         } catch (IOException ex) {
-            issue = code == 0 ? "Ошибка соединения" : "Ответ получен не полностью";
+            issue = code == 0 ? connectionError(ex) : "Ответ получен не полностью";
         }
         return new Result(current, code, start, issue, null, false, "");
+    }
+
+    // Whitelist diagnostic categories. Socket messages may contain private addresses.
+    static String connectionError(IOException exception) {
+        Throwable t = exception;
+        for (int i = 0; t != null && i < 6; i++, t = t.getCause()) {
+            String message = String.valueOf(t.getMessage()).toLowerCase(Locale.ROOT);
+            if (message.contains("eperm") || message.contains("eacces") || message.contains("permission denied")
+                    || message.contains("operation not permitted"))
+                return "Android запретил прямое соединение. Проверьте VPN и ограничения сети";
+            if (message.contains("enetunreach") || message.contains("ehostunreach") || message.contains("network is unreachable"))
+                return "Нет маршрута до сервера по мобильной сети";
+            if (message.contains("econnreset") || message.contains("connection reset"))
+                return "Соединение сброшено до получения ответа";
+            if (message.contains("binding socket") || message.contains("bind socket"))
+                return "Не удалось направить запрос через мобильную сеть";
+            if (message.contains("cleartext")) return "Android запретил соединение по HTTP";
+        }
+        return "Ошибка соединения";
     }
 
     private static String redirect(String current, String location) {

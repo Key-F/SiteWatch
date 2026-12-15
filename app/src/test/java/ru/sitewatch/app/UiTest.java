@@ -48,8 +48,13 @@ public class UiTest {
     assertTrue(Scheduler.finish(a,1701,due));
     assertTrue(Scheduler.due(a)>due);assertNotNull(js.getPendingJob(1702));
     click("Расписание");
+    View bg = find(root,"Проверять в фоне");
+    View tuesday = find(root,"Вторник");
     click("Четверг"); assertTrue(Scheduler.read(a).selected(3));
+    assertSame(bg,find(root,"Проверять в фоне"));
+    assertSame(tuesday,find(root,"Вторник"));
     click("Проверять в фоне");assertFalse(Scheduler.read(a).enabled);
+    assertSame(tuesday,find(root,"Вторник"));
     assertEquals(0, Scheduler.due(a));
     assertEquals(0,js.getAllPendingJobs().size());
     click("Сайты");

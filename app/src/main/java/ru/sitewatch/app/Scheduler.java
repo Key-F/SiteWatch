@@ -28,7 +28,9 @@ final class Scheduler {
         plan.days = p.getInt("days", plan.days);
         plan.enabled = p.getBoolean("enabled", plan.enabled);
         plan.shots = p.getBoolean("shots", plan.shots);
-        for (int d = 0; d < 7; d++) plan.minutes[d] = p.getInt("m" + d, plan.minutes[d]);
+        for (int d = 0; d < 7; d++) {
+            plan.restore(d, p.getString("times" + d, null), p.getInt("m" + d, 600));
+        }
         return plan;
     }
 
@@ -39,8 +41,9 @@ final class Scheduler {
         SharedPreferences.Editor e = prefs(c).edit().putInt("days", plan.days)
                 .putBoolean("enabled", plan.enabled).putBoolean("shots", plan.shots);
         for (int d = 0; d < 7; d++) {
-            if (plan.selected(d) && plan.minutes[d] != old.minutes[d]) changed = true;
-            e.putInt("m" + d, plan.minutes[d]);
+            String times = plan.encode(d);
+            if (plan.selected(d) && !times.equals(old.encode(d))) changed = true;
+            e.putString("times" + d, times);
         }
         e.apply();
         return sync(c, changed);

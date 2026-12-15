@@ -27,30 +27,28 @@ final class BatteryGuide {
 
     static String hint(Context c) {
         if (restricted(c)) return "Android ограничил работу в фоне. Проверьте настройки батареи.";
-        return samsung() ? "Как добавить «Пульс сайтов» в список неспящих приложений Samsung"
-                : "Как разрешить проверки при выключенном экране";
+        if (Build.VERSION.SDK_INT < 28) return "Как проверить настройки батареи для «Пульса сайтов»";
+        return "Фоновая работа разрешена. Настройки батареи и помощь при задержках.";
     }
 
     static void show(Activity a) {
         boolean galaxy = samsung();
         boolean limited = restricted(a);
-        String steps = galaxy
-                ? "1. Откройте «Батарея» → «Ограничения в фоновом режиме». На некоторых моделях "
-                    + "«Батарея» находится в разделе «Обслуживание устройства».\n\n"
-                    + "2. Выберите «Не уходят в сон автоматически» или «Неспящие приложения».\n\n"
-                    + "3. Нажмите «+», выберите «Пульс сайтов» и нажмите «Добавить»."
-                : "В настройках приложения откройте «Батарея» или «Расход заряда» и разрешите работу в фоне. "
-                    + "Если проверки задерживаются, выберите «Без ограничений».";
+        String status = limited ? "Android ограничил работу приложения в фоне. "
+                : Build.VERSION.SDK_INT >= 28 ? "Фоновая работа разрешена. Если проверки приходят вовремя, менять ничего не нужно. "
+                : "";
+        String steps = "Кнопка «О приложении» откроет карточку «Пульса сайтов». В ней выберите «Батарея» "
+                + "или «Расход заряда».";
+        if (limited) steps += " Разрешите работу в фоне.";
+        if (galaxy) steps += "\n\nЕсли проверки задерживаются, в настройках Samsung откройте «Батарея» → "
+                + "«Ограничения в фоновом режиме» → «Не уходят в сон автоматически» или «Неспящие приложения». "
+                + "Нажмите «+» → «Пульс сайтов» → «Добавить».";
         AlertDialog.Builder guide = new AlertDialog.Builder(a)
-                .setTitle(galaxy ? "Неспящие приложения" : "Работа в фоне")
-                .setMessage((limited ? "Android ограничил работу приложения в фоне.\n\n" : "")
-                        + steps + "\n\nРабота в фоне может увеличить расход заряда.")
-                .setPositiveButton(galaxy ? "Батарея" : "Настройки приложения",
-                        (dialog, id) -> open(a, galaxy))
+                .setTitle("Работа в фоне")
+                .setMessage((status.isEmpty() ? "" : status.trim() + "\n\n") + steps)
+                .setPositiveButton("О приложении", (dialog, id) -> open(a, false))
                 .setNegativeButton("Закрыть", null);
-        if (galaxy && limited) {
-            guide.setNeutralButton("О приложении", (dialog, id) -> open(a, false));
-        }
+        if (galaxy) guide.setNeutralButton("Батарея", (dialog, id) -> open(a, true));
         guide.show();
     }
 

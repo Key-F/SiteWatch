@@ -43,6 +43,10 @@ public final class ProbeTest {
     }
 
     public static void main(String[] args) throws Exception {
+        expect(Probe.connectionError(new IOException("bind socket: EPERM (Operation not permitted)"))
+                .contains("VPN"), "Android denied direct access");
+        expect(Probe.connectionError(new IOException("private address data")).equals("Ошибка соединения"),
+                "Do not disclose unrecognized exception details");
         expect(Probe.normalize(" EXAMPLE.com:443 ").equals("https://example.com/"), "default HTTPS");
         expect(Probe.normalize("Пример.рф/я?q=1%20a#x")
                 .equals("https://xn--e1afmkfd.xn--p1ai/%D1%8F?q=1%20a#x"), "IDN, UTF-8 path");
