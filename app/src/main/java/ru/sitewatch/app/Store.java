@@ -119,11 +119,20 @@ final class Store extends SQLiteOpenHelper {
         }
     }
 
-    void record(Site site, long planned, long started, String zone, Probe.Result r, byte[] jpeg, String note) {
+    // A scheduled job can resume after Android stopped it between two sites.
+    void includeSavedChecks(long planned, CheckSummary summary) {
+        if (planned == 0) return;
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT url, ok, code, detail FROM checks"
+                + " WHERE planned=? AND site IN (SELECT id FROM sites) ORDER BY id", args(planned))) {
+            while (c.moveToNext()) summary.add(c.getString(0), c.getInt(1) != 0, c.getInt(2), c.getString(3));
+        }
+    }
+
+    boolean record(Site site, long planned, long started, String zone, Probe.Result r, byte[] jpeg, String note) {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
-            if (!needsCheck(site, planned)) return;
+            if (!needsCheck(site, planned)) return false;
             ContentValues v = new ContentValues();
             v.put("site", site.id); v.put("url", site.url); v.put("planned", planned);
             v.put("started", started); v.put("zone", zone);
@@ -140,6 +149,7 @@ final class Store extends SQLiteOpenHelper {
             }
             db.execSQL("DELETE FROM checks WHERE id IN (SELECT id FROM checks ORDER BY id DESC LIMIT -1 OFFSET 500)");
             db.setTransactionSuccessful();
+            return true;
         } finally { db.endTransaction(); }
     }
 

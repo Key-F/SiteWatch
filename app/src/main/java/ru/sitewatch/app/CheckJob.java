@@ -7,6 +7,9 @@ import java.util.concurrent.Future;
 public final class CheckJob extends JobService {
     private JobParameters current;
     private Future<?> task;
+    private static boolean active;
+
+    static boolean running() { return active; }
 
     @Override public boolean onStartJob(JobParameters params) {
         long planned = params.getExtras().getLong("due");
@@ -17,9 +20,11 @@ public final class CheckJob extends JobService {
             return false;
         }
         current = params;
+        active = true;
         task = Runner.start(this, planned, success -> {
             if (current != params) return;
             current = null;
+            active = false;
             task = null;
             boolean retry = !success || !Scheduler.finish(this, id, planned);
             jobFinished(params, retry);
@@ -30,6 +35,7 @@ public final class CheckJob extends JobService {
     @Override public boolean onStopJob(JobParameters params) {
         if (current != null && current.getJobId() == params.getJobId()) {
             current = null;
+            active = false;
             if (task != null) task.cancel(true);
             task = null;
         }

@@ -23,9 +23,11 @@ final class Runner {
         active++;
         error = null;
         notifyUi();
+        CheckSummary summary = new CheckSummary();
         FutureTask<Boolean> task = new FutureTask<Boolean>(() -> {
             try {
                 Store db = Store.get(c);
+                db.includeSavedChecks(planned, summary);
                 for (Store.Site site : db.sites()) {
                     if (Thread.currentThread().isInterrupted()) return false;
                     if (!db.needsCheck(site, planned)) continue;
@@ -44,7 +46,9 @@ final class Runner {
                         note = shot.note;
                     }
                     if (Thread.currentThread().isInterrupted()) return false;
-                    db.record(site, planned, started, zone, response, image, note);
+                    if (db.record(site, planned, started, zone, response, image, note)) {
+                        summary.add(site.url, response.ok, response.code, response.detail);
+                    }
                     ui.post(Runner::notifyUi);
                 }
                 return true;
@@ -61,8 +65,15 @@ final class Runner {
                     catch (java.util.concurrent.CancellationException ignored) { }
                     catch (java.util.concurrent.ExecutionException ex) { error = "Проверка прервана"; }
                     catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
-                    complete.accept(result);
-                    notifyUi();
+                    try {
+                        if (!isCancelled() && (!result || summary.count() > 0)) {
+                            if (!result) summary.incomplete();
+                            ResultNotifications.post(c, summary, planned != 0);
+                        }
+                    } finally {
+                        complete.accept(result);
+                        notifyUi();
+                    }
                 });
             }
         };

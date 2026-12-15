@@ -1,10 +1,14 @@
 package ru.sitewatch.app;
 
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.PersistableBundle;
 import java.time.ZoneId;
 
@@ -12,6 +16,7 @@ import java.time.ZoneId;
 final class Scheduler {
     private static final int A = 1701, B = 1702;
     private static final String DUE = "due";
+    static final String WAKE = "ru.sitewatch.app.CHECK_DUE";
 
     private static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences("schedule", Context.MODE_PRIVATE);
@@ -47,6 +52,42 @@ final class Scheduler {
         return planned > 0 && due(c) == planned && prefs(c).getInt("id", 0) == id && read(c).enabled;
     }
 
+    // The usual job.delay alarm need not wake a sleeping phone. A single inexact
+    // signal gives Android a chance to deliver this user-visible check sooner.
+    // The persisted network job remains the fallback if the signal is deferred.
+    private static void setWakeup(Context c, long due) {
+        Intent intent = new Intent(c, ClockReceiver.class).setAction(WAKE);
+        PendingIntent signal = PendingIntent.getBroadcast(c, 0, intent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        AlarmManager alarms = c.getSystemService(AlarmManager.class);
+        try {
+            if (due == 0) alarms.cancel(signal);
+            else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, signal);
+        } catch (SecurityException | IllegalStateException ignored) {
+            // Restricted devices may deny alarms. The job still has its own schedule.
+        }
+    }
+
+    static void wake(Context c) {
+        int id = prefs(c).getInt("id", 0);
+        long due = due(c);
+        if (!matches(c, id, due) || due > System.currentTimeMillis() || CheckJob.running()) return;
+        JobScheduler js = c.getSystemService(JobScheduler.class);
+        // Android may already be binding the original job as the signal arrives.
+        // A separate ID keeps its delayed stop callback away from the new run.
+        int nextId = id == A ? B : A;
+        try {
+            JobInfo.Builder job = baseJob(c, nextId, due);
+            if (Build.VERSION.SDK_INT >= 31) job.setExpedited(true);
+            if (js.schedule(job.build()) == JobScheduler.RESULT_SUCCESS) {
+                prefs(c).edit().putInt("id", nextId).apply();
+                js.cancel(id);
+            }
+        } catch (IllegalArgumentException | IllegalStateException | SecurityException ignored) {
+            // If quota is exhausted or acceleration unavailable, keep the original job.
+        }
+    }
+
     // All changes to the system scheduler occur on the main thread.
     static boolean sync(Context c, boolean resetClock) {
         JobScheduler js = c.getSystemService(JobScheduler.class);
@@ -55,6 +96,7 @@ final class Scheduler {
             prefs(c).edit().remove(DUE).remove("id").apply();
             js.cancel(A);
             js.cancel(B);
+            setWakeup(c, 0);
             return true;
         }
         int id = prefs(c).getInt("id", A);
@@ -62,7 +104,10 @@ final class Scheduler {
         long target = due(c);
         if (target == 0 || resetClock) target = plan.next(now, ZoneId.systemDefault());
         JobInfo existing = js.getPendingJob(id);
-        if (!resetClock && existing != null && existing.getExtras().getLong(DUE) == target) return true;
+        if (!resetClock && existing != null && existing.getExtras().getLong(DUE) == target) {
+            if (target > now) setWakeup(c, target);
+            return true;
+        }
         boolean success = put(c, js, id, target);
         if (success) js.cancel(id == A ? B : A);
         return success;
@@ -75,20 +120,24 @@ final class Scheduler {
         return put(c, c.getSystemService(JobScheduler.class), id == A ? B : A, next);
     }
 
-    private static boolean put(Context c, JobScheduler js, int id, long due) {
+    private static JobInfo.Builder baseJob(Context c, int id, long due) {
         PersistableBundle extras = new PersistableBundle();
         extras.putLong(DUE, due);
-        JobInfo job = new JobInfo.Builder(id, new ComponentName(c, CheckJob.class))
+        return new JobInfo.Builder(id, new ComponentName(c, CheckJob.class))
                 .setExtras(extras)
-                .setMinimumLatency(Math.max(0, due - System.currentTimeMillis()))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
-                .setBackoffCriteria(60_000, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-                .build();
+                .setBackoffCriteria(60_000, JobInfo.BACKOFF_POLICY_EXPONENTIAL);
+    }
+
+    private static boolean put(Context c, JobScheduler js, int id, long due) {
+        JobInfo job = baseJob(c, id, due)
+                .setMinimumLatency(Math.max(0, due - System.currentTimeMillis())).build();
         try {
             if (js.schedule(job) != JobScheduler.RESULT_SUCCESS) return false;
         } catch (IllegalStateException | SecurityException ex) { return false; }
         prefs(c).edit().putLong(DUE, due).putInt("id", id).apply();
+        setWakeup(c, due);
         return true;
     }
 }

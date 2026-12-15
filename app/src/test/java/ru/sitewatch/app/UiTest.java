@@ -60,6 +60,15 @@ public class UiTest {
     for(int k=0;k<2;k++) db.record(site, due, due+9999,"Europe/Moscow",err,null,"Нет ответа");
     assertEquals(1,db.list(false).size());
     assertFalse(db.needsCheck(site,due));assertTrue(db.needsCheck(site,0));
+    CheckSummary resumed=new CheckSummary();
+    db.includeSavedChecks(due,resumed);
+    resumed.add("https://login.consultant.ru/",true,200,"HTTP 200");
+    assertFalse(resumed.allOk());
+    assertEquals("Доступно 1 из 2 · consultant.ru",resumed.body());
+    CheckSummary separate=new CheckSummary();
+    db.includeSavedChecks(due+1,separate);
+    db.includeSavedChecks(0,separate);
+    assertEquals(0,separate.count());
     click("Журнал");
     assertNotNull(find(root,err.detail));click(err.detail);
     assertNotNull(find(root,"По расписанию"));

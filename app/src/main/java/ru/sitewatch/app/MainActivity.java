@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -38,6 +39,7 @@ public final class MainActivity extends Screen {
     static final String[] TABS = {"Сайты", "Журнал", "Расписание"};
     static final int[] ICONS = {R.drawable.ic_globe, R.drawable.ic_clock, R.drawable.ic_calendar};
     static final int EXPORT = 40;
+    private static final int REQUEST_NOTIFICATIONS = 41;
     private ScrollView scroll;
     private LinearLayout body, nav;
     private Store db;
@@ -50,6 +52,8 @@ public final class MainActivity extends Screen {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         db = Store.get(this);
+        ResultNotifications.prepare(this);
+        if (state == null && ResultNotifications.HISTORY.equals(getIntent().getAction())) tab = 1;
         if (state != null) {
             tab = state.getInt("tab");
             limit = state.getInt("limit", 30);
@@ -83,6 +87,12 @@ public final class MainActivity extends Screen {
         if (state != null) scroll.post(() -> scroll.scrollTo(0, state.getInt("scroll")));
     }
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (ResultNotifications.HISTORY.equals(intent.getAction())) go(1);
+    }
+
     @Override public void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt("tab", tab);
@@ -97,6 +107,25 @@ public final class MainActivity extends Screen {
         schedulerError = !Scheduler.sync(this, false);
         Runner.listener = () -> { if (!inDetail()) render(); };
         render();
+        if (ResultNotifications.permissionMissing(this)
+                && !getPreferences(MODE_PRIVATE).getBoolean("notificationsAsked", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("notificationsAsked", true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(code, permissions, grants);
+        if (code == REQUEST_NOTIFICATIONS) render();
+    }
+
+    private void notificationSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        } catch (android.content.ActivityNotFoundException missing) {
+            toast("Откройте настройки уведомлений приложения в Android");
+        }
     }
 
     @Override public void onPause() {
@@ -345,6 +374,16 @@ public final class MainActivity extends Screen {
         String timing = "Время телефона · " + zone;
         if (p.enabled && !db.hasSites()) timing = "Добавьте хотя бы один сайт.";
         text(tile, timing, 14, MUTED, false, 5);
+        LinearLayout alerts = panel(body, 12);
+        LinearLayout status = line(alerts, group(true), 0);
+        flex(status, label("Уведомления", 17, INK, true), 0);
+        boolean alertsOn = ResultNotifications.enabled(this);
+        put(status, label(alertsOn ? "Включены" : "Выключены", 14, alertsOn ? GREEN : BAD, true),
+                WRAP, WRAP, 6, 0, 0);
+        put(status, symbol(R.drawable.ic_arrow, MUTED), 18, 18, 5, 0, 0);
+        text(alerts, alertsOn ? "После каждой проверки придёт один итог по всем сайтам."
+                : "Нажмите, чтобы разрешить уведомления о результатах в настройках Android.", 14, MUTED, false, 7);
+        tap(alerts, 18, this::notificationSettings);
         text(body, "Дни и время", 19, INK, true, 22);
         text(body, "Выберите дни и нажмите на время справа, чтобы его изменить.", 14, MUTED, false, 7);
         LinearLayout week = panel(body, 12);
