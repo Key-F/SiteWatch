@@ -14,7 +14,8 @@ public final class CheckJob extends JobService {
     @Override public boolean onStartJob(JobParameters params) {
         long planned = params.getExtras().getLong("due");
         int id = params.getJobId();
-        if (!Scheduler.matches(this, id, planned)) return false;
+        boolean fast = params.getExtras().getBoolean("fast");
+        if (!Scheduler.claim(this, id, planned, fast)) return false;
         if (planned > System.currentTimeMillis()) {
             Scheduler.sync(this, true);
             return false;
@@ -38,6 +39,11 @@ public final class CheckJob extends JobService {
             active = false;
             if (task != null) task.cancel(true);
             task = null;
+            if (android.os.Build.VERSION.SDK_INT >= 31
+                    && params.getStopReason() == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY
+                    && Scheduler.retryAfterDisconnect(this, params.getJobId(), params.getExtras().getLong("due"))) {
+                return false;
+            }
         }
         return Scheduler.matches(this, params.getJobId(), params.getExtras().getLong("due"));
     }

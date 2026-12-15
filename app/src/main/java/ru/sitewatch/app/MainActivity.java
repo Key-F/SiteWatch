@@ -206,24 +206,30 @@ public final class MainActivity extends Screen {
         List<Store.Site> sites = db.sites();
         Map<Long, Store.Entry> latest = new HashMap<>();
         for (Store.Entry e : db.list(true)) latest.put(e.site, e);
-        int ok = 0, seen = 0;
+        int ok = 0, seen = 0, skipped = 0;
         for (Store.Site s : sites) {
             Store.Entry e = latest.get(s.id);
-            if (e != null) { seen++; if (e.ok) ok++; }
+            if (e == null || e.route == Store.UNKNOWN) continue;
+            if (e.route == Store.SKIPPED) skipped++;
+            else { seen++; if (e.ok) ok++; }
         }
         Plan plan = Scheduler.read(this);
         LinearLayout hero = line(body, group(false), 14);
         hero.setBackground(shape(DEEP, 23));
         pad(hero, 19, 20);
         LinearLayout top = line(hero, group(true), 0);
-        TextView cap = flex(top, label("ПОСЛЕДНИЕ ПРОВЕРКИ", 11, MINT, true), 0);
+        TextView cap = flex(top, label("ТОЛЬКО МОБИЛЬНАЯ СЕТЬ", 11, MINT, true), 0);
         cap.setLetterSpacing(0.1f);
         put(top, symbol(R.drawable.ic_pulse, MINT), 28, 24, 6, 0, 0);
-        String status = seen == 0 ? "Нет данных" : "Доступно " + ok + " из " + sites.size();
+        String status = seen == 0 ? (skipped > 0 ? "Нет связи по SIM" : "Нет проверок по SIM")
+                : "Доступно " + ok + " из " + seen;
         if (sites.isEmpty()) status = "Нет сайтов";
         text(hero, status, 28, WHITE, true, 6);
-        if (seen > 0 && seen < sites.size()) {
-            text(hero, "Ещё не проверено — " + (sites.size() - seen), 14, MINT, false, 5);
+        if (skipped > 0) {
+            text(hero, "Без мобильной сети пропущено — " + skipped, 14, MINT, false, 5);
+        }
+        if (seen > 0 && seen + skipped < sites.size()) {
+            text(hero, "Ещё не проверено — " + (sites.size() - seen - skipped), 14, MINT, false, 5);
         }
         String schedule = plan.summary();
         LinearLayout when = line(hero, group(true), 14);
@@ -236,7 +242,7 @@ public final class MainActivity extends Screen {
             text(hero, "Добавьте адрес, чтобы начать проверку.", 14, WHITE, false, 9);
         } else {
             if (plan.enabled && due != 0 && !schedulerError) {
-                String message = due <= System.currentTimeMillis() ? "Ожидаем сеть или запуск Android"
+                String message = due <= System.currentTimeMillis() ? "Ожидаем запуск Android"
                         : "Следующая проверка — " + date(due, ZoneId.systemDefault().getId(), "d MMMM в HH:mm");
                 text(hero, message, 14, 0xffc2dcda, false, 8);
             } else if (!plan.enabled) {
@@ -247,11 +253,12 @@ public final class MainActivity extends Screen {
                 }), 16);
             }
             boolean busy = Runner.active > 0;
-            LinearLayout run = button(busy ? "Проверяем сайты…" : "Проверить сейчас", R.drawable.ic_refresh,
+            LinearLayout run = button(busy ? "Проверяем через SIM…" : "Проверить сейчас", R.drawable.ic_refresh,
                     plan.enabled ? MINT : DEEP, plan.enabled ? DEEP : WHITE,
                     () -> { if (Runner.active == 0) Runner.start(this, 0, done -> {}); });
             if (busy) { run.setEnabled(false); run.setAlpha(.75f); }
             line(hero, run, plan.enabled ? 16 : 4);
+            text(hero, "Используется мобильный трафик даже при включённом Wi‑Fi.", 13, 0xffc2dcda, false, 10);
         }
         LinearLayout row = line(body, group(true), 17);
         flex(row, label("Мои сайты", 20, INK, true), 0);
@@ -283,6 +290,9 @@ public final class MainActivity extends Screen {
             text(box, e.ok ? "Доступен  ·  HTTP " + e.code : e.description(), 14, color, true, 4);
             String at = date(e.started, e.zone, site == null ? "HH:mm:ss" : "d MMM, HH:mm");
             String info = site == null ? (e.planned > 0 ? "По плану" : "Вручную") : e.duration + " мс";
+            if (e.route == Store.UNKNOWN) info = e.network();
+            else if (e.route == Store.SKIPPED) info = "Пропущено";
+            else info += "  ·  SIM";
             text(box, at + "  ·  " + info, 13, MUTED, false, 5);
         }
         if (e != null && e.shot) put(row, symbol(R.drawable.ic_picture, MUTED), 17, 17, 4, 0, 0);
@@ -337,10 +347,11 @@ public final class MainActivity extends Screen {
         }
         LinearLayout card = panel(body, 18);
         text(card, e.outcome(), 21, e.ok ? GREEN : BAD, true, 0);
-        text(card, e.description() + "  ·  " + e.duration + " мс", 15, INK, false, 6);
+        text(card, e.description() + (e.route == Store.SKIPPED ? "" : "  ·  " + e.duration + " мс"), 15, INK, false, 6);
         divider(card, 14);
         String stamp = "dd.MM.yyyy, HH:mm:ss";
-        field(card, "Начало запроса · " + e.zone, date(e.started, e.zone, stamp));
+        field(card, "Сеть", e.network());
+        field(card, (e.route == Store.SKIPPED ? "Время попытки · " : "Начало запроса · ") + e.zone, date(e.started, e.zone, stamp));
         if (e.planned > 0) field(card, "По расписанию", date(e.planned, e.zone, stamp));
         else field(card, "Запуск", "Вручную");
         if (!e.title.isEmpty()) field(card, "Заголовок страницы", e.title);
@@ -384,6 +395,15 @@ public final class MainActivity extends Screen {
         text(alerts, alertsOn ? "После каждой проверки придёт один итог по всем сайтам."
                 : "Нажмите, чтобы разрешить уведомления о результатах в настройках Android.", 14, MUTED, false, 7);
         tap(alerts, 18, this::notificationSettings);
+        LinearLayout battery = panel(body, 12);
+        LinearLayout batteryRow = line(battery, group(true), 0);
+        flex(batteryRow, label("Работа в фоне", 17, INK, true), 0);
+        put(batteryRow, symbol(R.drawable.ic_arrow, MUTED), 18, 18, 5, 0, 0);
+        text(battery, BatteryGuide.hint(this), 14, MUTED, false, 7);
+        tap(battery, 18, () -> BatteryGuide.show(this));
+        LinearLayout network = panel(body, 12);
+        text(network, "Только мобильная сеть", 17, INK, true, 0);
+        text(network, "Для сайтов и снимков используется SIM, выбранная в Android для интернета. Если мобильная сеть недоступна, проверка будет пропущена с записью в журнале. Wi‑Fi можно оставить включённым.", 14, MUTED, false, 7);
         text(body, "Дни и время", 19, INK, true, 22);
         text(body, "Выберите дни и нажмите на время справа, чтобы его изменить.", 14, MUTED, false, 7);
         LinearLayout week = panel(body, 12);
@@ -424,7 +444,7 @@ public final class MainActivity extends Screen {
         preview.setChecked(p.shots);
         preview.setOnCheckedChangeListener((btn, enabled) -> { p.shots = enabled; save(p); });
         text(shots, "После успешной проверки WebView отдельно откроет страницу с картинками, стилями и JavaScript. Это увеличит расход трафика. Сохраняется первый экран страницы.", 14, MUTED, false, 6);
-        text(body, "Изменения сохраняются сразу. В режиме энергосбережения или без сети Android может отложить проверку.", 14, MUTED, false, 16);
+        text(body, "Изменения сохраняются сразу. В режиме энергосбережения Android может отложить проверку.", 14, MUTED, false, 16);
     }
 
     private void save(Plan plan) {
@@ -493,8 +513,8 @@ public final class MainActivity extends Screen {
 
     private void about() {
         new AlertDialog.Builder(this).setTitle("Как работает проверка")
-            .setMessage("Приложение запрашивает каждый адрес с этого телефона. Ответ HTTP 2xx после переходов означает, что ресурс ответил успешно. Вход в аккаунт и работу функций сайта приложение не проверяет.\n\n"
-                    + "Если телефон спит или нет сети, Android может перенести запуск. В журнале сохраняются время по плану и начало запроса. После принудительной остановки откройте приложение снова.\n\n"
+            .setMessage("Приложение открывает страницы через SIM для интернета, даже при подключении к Wi‑Fi. Если мобильной сети нет, сайты остаются непроверенными. Ответ HTTP 2xx после переходов означает, что ресурс ответил успешно. Вход в аккаунт и работу функций сайта приложение не проверяет.\n\n"
+                    + "Если телефон спит, Android может перенести запуск. Проверьте раздел «Расписание → Работа в фоне». После принудительной остановки откройте приложение снова.\n\n"
                     + "Для снимка встроенный браузер повторно открывает страницу и загружает картинки, стили, шрифты и скрипты. Некоторые элементы могут не загрузиться. Экран телефона не снимается. Отключить снимки можно в расписании.\n\n"
                     + "Адреса, результаты и снимки остаются в приложении. Сохранить журнал в отдельный HTML-файл можно на вкладке «Журнал».")
             .setPositiveButton("Понятно", null).show();

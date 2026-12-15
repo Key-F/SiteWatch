@@ -54,7 +54,7 @@ final class ResultNotifications {
                     .setSmallIcon(icon)
                     .setColor(summary.allOk() ? 0xff006e64 : 0xffac3935)
                     .setContentTitle(summary.title())
-                    .setSubText(scheduled ? "По расписанию" : "Вручную")
+                    .setSubText(scheduled ? "По расписанию · SIM" : "Вручную · SIM")
                     .setContentText(summary.body())
                     .setStyle(new Notification.BigTextStyle().bigText(summary.expanded()))
                     .setCategory(Notification.CATEGORY_STATUS)

@@ -17,7 +17,7 @@ final class Store extends SQLiteOpenHelper {
     }
 
     private Store(Context context) {
-        super(context, "watch.db", null, 1);
+        super(context, "watch.db", null, 2);
         setWriteAheadLoggingEnabled(true);
     }
 
@@ -32,15 +32,24 @@ final class Store extends SQLiteOpenHelper {
                 + " url TEXT NOT NULL, started INTEGER NOT NULL, planned INTEGER NOT NULL, zone TEXT NOT NULL,"
                 + " code INTEGER NOT NULL, ok INTEGER NOT NULL, duration INTEGER NOT NULL, detail TEXT NOT NULL,"
                 + " finalUrl TEXT NOT NULL, title TEXT NOT NULL, sha TEXT NOT NULL, bytes INTEGER NOT NULL,"
-                + " partial INTEGER NOT NULL, preview TEXT NOT NULL)");
+                + " partial INTEGER NOT NULL, preview TEXT NOT NULL, route INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE INDEX recent ON checks(site, id)");
-        db.execSQL("CREATE UNIQUE INDEX once_per_run ON checks(site,planned) WHERE planned>0");
+        createRunIndex(db);
         db.execSQL("CREATE TABLE shots (entry INTEGER PRIMARY KEY REFERENCES checks(id) ON DELETE CASCADE,"
                 + " image BLOB NOT NULL)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int old, int version) {
-        throw new IllegalStateException("Нет миграции для версии " + version);
+        if (old < 2) {
+            db.execSQL("ALTER TABLE checks ADD COLUMN route INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("DROP INDEX IF EXISTS once_per_run");
+            createRunIndex(db);
+        }
+    }
+
+    // Keep old history, but an interrupted pre-1.3 batch cannot prove mobile access.
+    private static void createRunIndex(SQLiteDatabase db) {
+        db.execSQL("CREATE UNIQUE INDEX once_per_run ON checks(site,planned) WHERE planned>0 AND route<>0");
     }
 
     static final class Site {
@@ -49,10 +58,12 @@ final class Store extends SQLiteOpenHelper {
         Site(long id, String url) { this.id = id; this.url = url; }
     }
 
+    static final int UNKNOWN = 0, MOBILE = 1, SKIPPED = 2;
+
     static final class Entry {
         final long id, site, started, planned, duration, bytes;
         final boolean ok, partial, shot;
-        final int code;
+        final int code, route;
         final String url, zone, detail, finalUrl, title, sha, preview;
         Entry(Cursor c) {
             id = c.getLong(0); site = c.getLong(1); url = c.getString(2);
@@ -60,9 +71,15 @@ final class Store extends SQLiteOpenHelper {
             code = c.getInt(6); ok = c.getInt(7) != 0; duration = c.getLong(8);
             detail = c.getString(9); finalUrl = c.getString(10); title = c.getString(11);
             sha = c.getString(12); bytes = c.getLong(13); partial = c.getInt(14) != 0;
-            preview = c.getString(15); shot = c.getInt(16) != 0;
+            preview = c.getString(15); route = c.getInt(16); shot = c.getInt(17) != 0;
+        }
+        String network() {
+            if (route == MOBILE) return "Мобильная сеть";
+            if (route == SKIPPED) return "Нет мобильной сети";
+            return "Сеть неизвестна";
         }
         String outcome() {
+            if (route == SKIPPED) return "Сайт не проверен";
             if (ok) return "Доступен";
             if (code >= 400) return "Ошибка HTTP";
             return "Не подтверждено";
@@ -113,7 +130,7 @@ final class Store extends SQLiteOpenHelper {
 
     boolean needsCheck(Site site, long planned) {
         try (Cursor c = getReadableDatabase().rawQuery("SELECT 1 FROM sites WHERE id=? AND NOT EXISTS"
-                + " (SELECT 1 FROM checks WHERE site=sites.id AND planned=? AND planned>0)",
+                + " (SELECT 1 FROM checks WHERE site=sites.id AND planned=? AND planned>0 AND route<>0)",
                 new String[]{Long.toString(site.id), Long.toString(planned)})) {
             return c.moveToFirst();
         }
@@ -123,12 +140,12 @@ final class Store extends SQLiteOpenHelper {
     void includeSavedChecks(long planned, CheckSummary summary) {
         if (planned == 0) return;
         try (Cursor c = getReadableDatabase().rawQuery("SELECT url, ok, code, detail FROM checks"
-                + " WHERE planned=? AND site IN (SELECT id FROM sites) ORDER BY id", args(planned))) {
+                + " WHERE planned=? AND route<>0 AND site IN (SELECT id FROM sites) ORDER BY id", args(planned))) {
             while (c.moveToNext()) summary.add(c.getString(0), c.getInt(1) != 0, c.getInt(2), c.getString(3));
         }
     }
 
-    boolean record(Site site, long planned, long started, String zone, Probe.Result r, byte[] jpeg, String note) {
+    boolean record(Site site, long planned, long started, String zone, Probe.Result r, byte[] jpeg, String note, int route) {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
@@ -136,6 +153,7 @@ final class Store extends SQLiteOpenHelper {
             ContentValues v = new ContentValues();
             v.put("site", site.id); v.put("url", site.url); v.put("planned", planned);
             v.put("started", started); v.put("zone", zone);
+            v.put("route", route);
             v.put("duration", r.durationMs); v.put("ok", r.ok); v.put("code", r.code);
             v.put("detail", r.detail); v.put("title", r.title); v.put("finalUrl", r.finalUrl);
             v.put("sha", r.sha256); v.put("bytes", r.bytes); v.put("partial", r.truncated);

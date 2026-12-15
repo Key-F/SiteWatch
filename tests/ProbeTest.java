@@ -5,7 +5,11 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.zip.GZIPOutputStream;
 
 /** Standalone JDK test, all requests go to a loopback server. */
@@ -50,6 +54,7 @@ public final class ProbeTest {
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         String base = "http://127.0.0.1:" + server.getAddress().getPort();
+        String otherHost = "http://localhost:" + server.getAddress().getPort();
         String html = "<html><title lang='ru'> Привет  &amp;  мир! </title><body>ok</body></html>";
         byte[] source = html.getBytes(StandardCharsets.UTF_8);
         ByteArrayOutputStream packed = new ByteArrayOutputStream();
@@ -57,6 +62,7 @@ public final class ProbeTest {
             gzip.write(source);
         }
         server.createContext("/ok", ex -> reply(ex, 200, "text/html; charset=UTF-8", source));
+        server.createContext("/switch", ex -> redirect(ex, otherHost + "/query"));
         server.createContext("/gz", ex -> {
             ex.getResponseHeaders().set("Content-Encoding", "gzip");
             reply(ex, 200, "text/html", packed.toByteArray());
@@ -89,6 +95,25 @@ public final class ProbeTest {
             expect(page.ok && page.code == 200 && page.finalUrl.equals(base + "/ok"), page.detail);
             expect(page.title.equals("Привет & мир!") && page.html.equals(html), "HTML");
             expect(!page.truncated && page.bytes == source.length && page.durationMs >= 0, "metadata");
+            List<String> opened = new ArrayList<>();
+            Probe.Result routed = Probe.check(base + "/switch", url -> {
+                opened.add(url.toString());
+                return new URL(base + url.getFile()).openConnection();
+            });
+            expect(routed.ok && routed.finalUrl.equals(otherHost + "/ok"), "cross-host redirect");
+            expect(opened.equals(Arrays.asList(base + "/switch", otherHost + "/query",
+                    otherHost + "/query?page=1", otherHost + "/ok")), "every hop uses the chosen network");
+            // /ok is reachable via the default connection, but the selected network is lost.
+            Probe.Result lost = Probe.check(base + "/query", url -> {
+                if (url.getPath().equals("/ok")) throw new IOException("Network lost");
+                return url.openConnection();
+            });
+            expect(!lost.ok && lost.code == 0 && lost.finalUrl.equals(base + "/ok")
+                    && lost.html.isEmpty(), "no fallback after network loss");
+            Probe.Result unavailable = Probe.unavailable(base + "/ok", "Нет мобильной сети");
+            expect(!unavailable.ok && unavailable.code == 0 && unavailable.html.isEmpty()
+                    && unavailable.finalUrl.equals(base + "/ok")
+                    && unavailable.detail.equals("Нет мобильной сети"), "network unavailable");
             Probe.Result gzip = Probe.check(base + "/gz");
             expect(gzip.ok && gzip.html.equals(html) && page.sha256.equals(gzip.sha256), "gzip");
             Probe.Result plain = Probe.check(base + "/text");

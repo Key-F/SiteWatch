@@ -6,14 +6,17 @@ import java.util.List;
 
 /** One notification per run. Only the HTTP result affects availability. */
 final class CheckSummary {
+    static final String NO_NETWORK = "Мобильная сеть недоступна";
+    static final String LOST = "Мобильное соединение прервано";
     private static final int MAX_ERRORS = 5;
     private final List<String> problems = new ArrayList<>();
-    private int total, available;
+    private int total, available, skipped;
     private boolean interrupted;
     private String firstHost;
 
     void add(String url, boolean ok, int code, String description) {
         total++;
+        if (!ok && code == 0 && NO_NETWORK.equals(description)) skipped++;
         if (ok) {
             available++;
         } else if (problems.size() < MAX_ERRORS) {
@@ -29,6 +32,7 @@ final class CheckSummary {
     boolean allOk() { return !interrupted && total > 0 && available == total; }
 
     String title() {
+        if (!interrupted && total > 0 && skipped == total) return NO_NETWORK;
         if (interrupted || total == 0) return "Проверка не завершена";
         return allOk() ? "Проверка завершена · Всё в порядке" : "Проверка завершена · Есть ошибки";
     }
@@ -36,11 +40,12 @@ final class CheckSummary {
     String body() {
         if (interrupted) return "Внутренняя ошибка. Повторите проверку.";
         if (total == 0) return "Нет сайтов для проверки.";
+        if (skipped == total) return "Сайты не проверены. Проверьте мобильные данные.";
         return stats() + (firstHost == null ? "" : " · " + firstHost);
     }
 
     String expanded() {
-        if (total == 0 || allOk()) return body();
+        if (total == 0 || allOk() || (!interrupted && skipped == total)) return body();
         StringBuilder text = new StringBuilder();
         if (interrupted) text.append(body()).append("\nПроверено сайтов — ").append(total);
         else text.append(stats());
@@ -74,6 +79,8 @@ final class CheckSummary {
         String detail = description == null ? "" : description;
         if (detail.startsWith(prefix)) detail = detail.substring(prefix.length());
         switch (detail) {
+            case NO_NETWORK:
+            case LOST:
             case "Слишком много перенаправлений":
             case "Сервер не указал адрес перенаправления":
             case "Переход с HTTPS на HTTP заблокирован":

@@ -54,7 +54,7 @@ final class Scheduler {
 
     // The usual job.delay alarm need not wake a sleeping phone. A single inexact
     // signal gives Android a chance to deliver this user-visible check sooner.
-    // The persisted network job remains the fallback if the signal is deferred.
+    // The persisted job remains the fallback if the signal is deferred.
     private static void setWakeup(Context c, long due) {
         Intent intent = new Intent(c, ClockReceiver.class).setAction(WAKE);
         PendingIntent signal = PendingIntent.getBroadcast(c, 0, intent,
@@ -77,15 +77,23 @@ final class Scheduler {
         // A separate ID keeps its delayed stop callback away from the new run.
         int nextId = id == A ? B : A;
         try {
-            JobInfo.Builder job = baseJob(c, nextId, due);
+            JobInfo.Builder job = baseJob(c, nextId, due, true);
+            // A network constraint lets expedited jobs use data during Doze.
+            // The original job keeps an offline deadline until this one starts.
             if (Build.VERSION.SDK_INT >= 31) job.setExpedited(true);
-            if (js.schedule(job.build()) == JobScheduler.RESULT_SUCCESS) {
-                prefs(c).edit().putInt("id", nextId).apply();
-                js.cancel(id);
-            }
+            js.schedule(job.build());
         } catch (IllegalArgumentException | IllegalStateException | SecurityException ignored) {
             // If quota is exhausted or acceleration unavailable, keep the original job.
         }
+    }
+
+    static boolean claim(Context c, int id, long planned, boolean fast) {
+        if (matches(c, id, planned)) return true;
+        int original = id == A ? B : A;
+        if (!fast || CheckJob.running() || !matches(c, original, planned)) return false;
+        prefs(c).edit().putInt("id", id).apply();
+        c.getSystemService(JobScheduler.class).cancel(original);
+        return true;
     }
 
     // All changes to the system scheduler occur on the main thread.
@@ -104,7 +112,8 @@ final class Scheduler {
         long target = due(c);
         if (target == 0 || resetClock) target = plan.next(now, ZoneId.systemDefault());
         JobInfo existing = js.getPendingJob(id);
-        if (!resetClock && existing != null && existing.getExtras().getLong(DUE) == target) {
+        if (!resetClock && existing != null && existing.getExtras().getLong(DUE) == target
+                && existing.getExtras().getBoolean("mobileOnly")) {
             if (target > now) setWakeup(c, target);
             return true;
         }
@@ -120,9 +129,12 @@ final class Scheduler {
         return put(c, c.getSystemService(JobScheduler.class), id == A ? B : A, next);
     }
 
-    private static JobInfo.Builder baseJob(Context c, int id, long due) {
+    private static JobInfo.Builder baseJob(Context c, int id, long due, boolean fast) {
         PersistableBundle extras = new PersistableBundle();
         extras.putLong(DUE, due);
+        // Runner explicitly requests cellular, independent of the default network.
+        extras.putBoolean("mobileOnly", true);
+        extras.putBoolean("fast", fast);
         return new JobInfo.Builder(id, new ComponentName(c, CheckJob.class))
                 .setExtras(extras)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
@@ -131,13 +143,20 @@ final class Scheduler {
     }
 
     private static boolean put(Context c, JobScheduler js, int id, long due) {
-        JobInfo job = baseJob(c, id, due)
-                .setMinimumLatency(Math.max(0, due - System.currentTimeMillis())).build();
+        long delay = Math.max(0, due - System.currentTimeMillis());
+        JobInfo.Builder builder = baseJob(c, id, due, false);
+        // The deadline lets the app report a missed mobile test even if completely offline.
+        JobInfo job = builder.setMinimumLatency(delay).setOverrideDeadline(delay + 90_000).build();
         try {
             if (js.schedule(job) != JobScheduler.RESULT_SUCCESS) return false;
         } catch (IllegalStateException | SecurityException ex) { return false; }
         prefs(c).edit().putLong(DUE, due).putInt("id", id).apply();
-        setWakeup(c, due);
+        setWakeup(c, delay > 0 ? due : 0);
         return true;
+    }
+
+    static boolean retryAfterDisconnect(Context c, int id, long planned) {
+        return matches(c, id, planned)
+                && put(c, c.getSystemService(JobScheduler.class), id == A ? B : A, planned);
     }
 }

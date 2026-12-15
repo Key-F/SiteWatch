@@ -23,6 +23,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ServiceWorkerController;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -34,7 +35,9 @@ import android.webkit.WebViewClient;
 import org.json.JSONArray;
 import org.json.JSONException;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
@@ -64,6 +67,8 @@ final class PageShot extends WebViewClient {
     }
 
     private final String url;
+    private final Probe.Opener opener;
+    private volatile boolean documentFetched;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final CountDownLatch done = new CountDownLatch(1);
     private WebView web;
@@ -71,7 +76,8 @@ final class PageShot extends WebViewClient {
     private VirtualDisplay display;
     private ImageReader sink;
     private int generation;
-    private boolean closed, capturing, partial;
+    private volatile boolean closed, partial;
+    private boolean capturing;
     private long settledSince;
     private int requests = -1;
     private String failure;
@@ -79,17 +85,20 @@ final class PageShot extends WebViewClient {
     private Bitmap frame;
     private int tries;
 
-    private PageShot(String url) { this.url = url; }
+    private PageShot(String url, Probe.Opener opener) {
+        this.url = url;
+        this.opener = opener;
+    }
 
     /** Called on a worker. The UI thread owns the WebView, the worker encodes the finished bitmap. */
-    static Result render(Context context, String finalUrl) {
+    static Result render(Context context, String finalUrl, Probe.Opener opener) {
         if (Looper.myLooper() == Looper.getMainLooper() || Thread.currentThread().isInterrupted())
             return new Result(null, "Снимок отменён");
         String url;
         try { url = Probe.normalize(finalUrl); }
         catch (IllegalArgumentException ex) { return new Result(null, "Не удалось открыть адрес"); }
 
-        PageShot shot = new PageShot(url);
+        PageShot shot = new PageShot(url, opener);
         shot.ui.post(() -> shot.open(context.getApplicationContext()));
         try {
             if (!shot.done.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
@@ -152,6 +161,7 @@ final class PageShot extends WebViewClient {
             settings.setJavaScriptCanOpenWindowsAutomatically(false);
             settings.setMediaPlaybackRequiresUserGesture(true);
             settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+            ServiceWorkerController.getInstance().getServiceWorkerWebSettings().setBlockNetworkLoads(true);
             web.loadUrl(url);
         } catch (RuntimeException | LinkageError unavailable) {
             fail("Не удалось запустить Android System WebView");
@@ -191,6 +201,27 @@ final class PageShot extends WebViewClient {
             Uri start = Uri.parse(url);
             return start.getScheme().equals(end.getScheme()) && start.getAuthority().equals(end.getAuthority());
         } catch (IllegalArgumentException ex) { return false; }
+    }
+
+    // Executed on WebView's I/O threads. Returning null for a network request
+    // would allow Chromium to retry the URL on its own default connection.
+    @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+        String scheme = request.getUrl().getScheme();
+        if ("data".equals(scheme) || "about".equals(scheme) || "blob".equals(scheme)) return null;
+        boolean main = request.isForMainFrame();
+        if (main) documentFetched = false;
+        try {
+            if (closed || (main && !allowed(request.getUrl().toString()))
+                    || ("http".equals(scheme) && url.startsWith("https:"))) throw new IOException();
+            WebResourceResponse response = BrowserRequests.fetch(request, opener);
+            if (response.getStatusCode() >= 400) partial = true;
+            else if (main) documentFetched = true;
+            return response;
+        } catch (IOException | RuntimeException unavailable) {
+            partial = true;
+            return new WebResourceResponse("text/plain", "UTF-8", 502, "Unavailable", null,
+                    new ByteArrayInputStream(new byte[0]));
+        }
     }
 
     @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -358,7 +389,7 @@ final class PageShot extends WebViewClient {
 
     private void finish(Bitmap bitmap) {
         String actual = web.getUrl();
-        if (!allowed(actual)) {
+        if (!documentFetched || !allowed(actual)) {
             bitmap.recycle();
             fail("Не удалось подтвердить адрес снимка");
             return;

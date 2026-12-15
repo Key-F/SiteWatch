@@ -32,6 +32,14 @@ public final class CheckSummaryTest {
         expect(!failed.expanded().contains("secret"), "Malformed inputs stay private");
         expect(!failed.expanded().contains("sixth.org") && failed.expanded().endsWith("— 1"), "List limit");
 
+        CheckSummary offline = new CheckSummary();
+        offline.add("https://example.com/", false, 0, CheckSummary.NO_NETWORK);
+        offline.add("https://example.org/", false, 0, CheckSummary.NO_NETWORK);
+        expect(!offline.allOk() && offline.title().equals(CheckSummary.NO_NETWORK), "No SIM");
+        expect(offline.expanded().contains("не проверены") && !offline.body().contains("0 из"), "Skip offline");
+        offline.add("https://example.net/", false, 0, CheckSummary.LOST);
+        expect(offline.expanded().contains(CheckSummary.LOST), "Dropped mobile data");
+
         ok.incomplete();
         expect(!ok.allOk() && "Проверка не завершена".equals(ok.title()), "Interrupted batch");
         expect(ok.body().contains("ошибка") && ok.expanded().contains("Проверено сайтов — 2"), "Reason");

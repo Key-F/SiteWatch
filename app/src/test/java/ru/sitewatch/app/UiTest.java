@@ -57,7 +57,7 @@ public class UiTest {
     db.remove(db.sites().get(2));assertEquals(2,db.sites().size());
     Store.Site site=db.sites().get(0);
     Probe.Result err=Probe.check("file://invalid");
-    for(int k=0;k<2;k++) db.record(site, due, due+9999,"Europe/Moscow",err,null,"Нет ответа");
+    for(int k=0;k<2;k++) db.record(site, due, due+9999,"Europe/Moscow",err,null,"Нет ответа",Store.MOBILE);
     assertEquals(1,db.list(false).size());
     assertFalse(db.needsCheck(site,due));assertTrue(db.needsCheck(site,0));
     CheckSummary resumed=new CheckSummary();
@@ -75,7 +75,8 @@ public class UiTest {
     a.onBackPressed();
     ByteArrayOutputStream out=new ByteArrayOutputStream();Report.write(out,db);
     assertTrue(out.toString("UTF-8").contains("consultant.ru"));
-    for(int n=0;n<501;n++)db.record(site,0,due+n,"Europe/Moscow",err,new byte[]{1,2},"");
+    assertTrue(out.toString("UTF-8").contains("Мобильная сеть"));
+    for(int n=0;n<501;n++)db.record(site,0,due+n,"Europe/Moscow",err,new byte[]{1,2},"",Store.MOBILE);
     assertEquals(500,db.list(false).size());
     int count=0; for(Store.Entry e:db.list(false))if(e.shot)count++;
     assertEquals(40,count);

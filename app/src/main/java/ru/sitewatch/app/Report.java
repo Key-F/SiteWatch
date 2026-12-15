@@ -84,9 +84,10 @@ final class Report {
         w.write("<h2><bdi>" + escape(e.url) + "</bdi></h2>");
         w.write("<p><strong class=" + (e.ok ? "ok" : "issue") + ">" + escape(e.outcome())
                 + "</strong> · " + escape(e.description()) + "</p><dl>");
-        field(w, "Начало запроса", time(e.started, zone));
+        field(w, "Сеть", e.network());
+        field(w, e.route == Store.SKIPPED ? "Время попытки" : "Начало запроса", time(e.started, zone));
         field(w, "По плану", e.planned > 0 ? time(e.planned, zone) : "Ручной запуск");
-        field(w, "Длительность", e.duration + " мс");
+        if (e.route != Store.SKIPPED) field(w, "Длительность", e.duration + " мс");
         if (!e.finalUrl.isEmpty() && !e.url.equals(e.finalUrl)) field(w, "Итоговый адрес", e.finalUrl);
         if (!e.title.isEmpty()) field(w, "Заголовок", e.title);
         if (!e.sha.isEmpty()) {

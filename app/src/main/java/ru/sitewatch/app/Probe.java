@@ -11,6 +11,7 @@ import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.URLConnection;
 import java.net.UnknownHostException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -34,6 +35,11 @@ public final class Probe {
     private static final Pattern TITLE = Pattern.compile("(?i)<title(?=\\s|>)[^<>]*>");
 
     private Probe() {}
+
+    @FunctionalInterface
+    public interface Opener {
+        URLConnection open(URL url) throws IOException;
+    }
 
     public static final class Result {
         public final String finalUrl, title, detail, sha256;
@@ -107,7 +113,16 @@ public final class Probe {
         }
     }
 
+    static Result unavailable(String url, String reason) {
+        return new Result(url, 0, System.nanoTime(), reason, null, false, "");
+    }
+
     public static Result check(String normalizedUrl) {
+        return check(normalizedUrl, URL::openConnection);
+    }
+
+    /** Use the chosen network for every hop, including redirects to another host. */
+    public static Result check(String normalizedUrl, Opener opener) {
         long start = System.nanoTime();
         String current = normalizedUrl == null ? "" : normalizedUrl;
         int code = 0;
@@ -118,13 +133,13 @@ public final class Probe {
             for (int hop = 0; ; hop++) {
                 visited.add(current.split("#", 2)[0]);
                 code = 0;
-                HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
+                HttpURLConnection c = (HttpURLConnection) opener.open(new URL(current));
                 try {
                     c.setInstanceFollowRedirects(false);
                     c.setUseCaches(false);
                     c.setConnectTimeout(timeLeft(start));
                     c.setReadTimeout(timeLeft(start));
-                    c.setRequestProperty("User-Agent", "SiteWatch/1.2");
+                    c.setRequestProperty("User-Agent", "SiteWatch/1.3");
                     c.setRequestProperty("Cache-Control", "no-cache");
                     c.setRequestProperty("Accept-Encoding", "gzip");
                     c.setRequestProperty("Connection", "close");

@@ -34,7 +34,7 @@ public class PageShotTest {
 
     @Test public void capturesStylesImageAndDelayedScript() throws Exception {
         try (Fixture site = new Fixture()) {
-            PageShot.Result shot = PageShot.render(app, site.url("/page"));
+            PageShot.Result shot = PageShot.render(app, site.url("/page"), java.net.URL::openConnection);
             assertNotNull(shot.note, shot.jpeg);
             assertTrue("Expected a JPEG", shot.jpeg.length > 2
                     && (shot.jpeg[0] & 255) == 255 && (shot.jpeg[1] & 255) == 216);
@@ -52,10 +52,19 @@ public class PageShotTest {
 
     @Test public void doesNotSaveAnHttpErrorPage() throws Exception {
         try (Fixture site = new Fixture()) {
-            PageShot.Result shot = PageShot.render(app, site.url("/error"));
+            PageShot.Result shot = PageShot.render(app, site.url("/error"), java.net.URL::openConnection);
             assertNull("HTTP 503 must not be used as evidence of success", shot.jpeg);
             assertNotNull(shot.note);
             assertFalse(shot.note.trim().isEmpty());
+        }
+    }
+
+    @Test public void neverFallsBackToDefaultNetworkWhenOpenerFails() throws Exception {
+        try (Fixture site = new Fixture()) {
+            PageShot.Result shot = PageShot.render(app, site.url("/page"), url -> {
+                throw new IOException("Cellular lost");
+            });
+            assertNull("The default network can still reach this page", shot.jpeg);
         }
     }
 
