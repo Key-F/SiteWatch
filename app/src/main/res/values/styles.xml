@@ -1,0 +1,13 @@
+<resources>
+    <color name="deep">#103E40</color>
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F4F7F7</item>
+        <item name="android:colorAccent">#006E64</item>
+        <item name="android:colorPrimary">@color/deep</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">#F4F7F7</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+    </style>
+</resources>
