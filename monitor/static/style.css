@@ -38,6 +38,10 @@ nav button:hover,#leave:hover{background:#214d50}
 #shareOptions p{font-size:13px}
 #shareOptions button{padding-left:0;color:var(--dim)}
 #shareOptions button:hover{color:var(--red);background:transparent}
+.login-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.login-row small{display:block;font:14px/1.5 ui-monospace,monospace}
+.login-row button{font-size:13px;padding:8px 10px}
+.separate{padding-top:16px;border-top:1px solid var(--line)}
 h1,h2,h3,p{margin:0}
 h1{font-size:32px;line-height:1.2;letter-spacing:-1px;font-weight:650}
 h2{font-size:22px;letter-spacing:-.6px}
@@ -56,6 +60,13 @@ p,small,.minor,.foot,#refresh{color:var(--dim)}
 .access p{margin-top:14px}
 .access form,.access .button{margin-top:22px}
 .access .button,.access button{width:100%}
+.secret{position:relative;margin-top:6px}
+.secret input{padding-right:48px;font-size:16px}
+.secret #reveal{position:absolute;right:3px;top:50%;transform:translateY(-50%);width:40px;min-height:40px;color:var(--dim)}
+#reveal[aria-pressed=true]:after{content:'';position:absolute;width:24px;border-top:2px solid currentColor;transform:rotate(45deg);box-shadow:0 2px white}
+#gateStatus:empty{display:none}
+#gateStatus.invalid{color:var(--red)}
+#enter button[type=submit]{margin-top:5px}
 .link{display:block;color:var(--accent);margin-top:22px;font-size:14px}
 #manual{font:600 19px/2 ui-monospace,monospace;letter-spacing:1px}
 .toolbar{padding:16px 21px;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
@@ -141,6 +152,8 @@ form p,dialog p{font-size:14px}
 @media(max-width:480px){
  #leave span{display:none}
  #leave{width:40px}
+ #role{max-width:76px;text-align:right;line-height:1.2}
  #share{order:3;flex-basis:100%}
 }
+@media(max-width:390px){.login-row button{width:100%}}
 @media(max-width:370px){.toolbar{padding:9px}.heading .actions{gap:6px}.actions button{padding:8px 10px}.journal td:nth-child(3){font-size:13px}.top{gap:4px}.brand{font-size:16px}.name{gap:5px}#today{font-size:12px;padding:5px}.foot{flex-wrap:wrap}}

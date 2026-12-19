@@ -22,11 +22,14 @@ function error(msg){
   area.hidden=!msg;
   area.textContent=msg||'';
 }
-function gate(message){
+function gate(message='',invalid=false){
   if(dialog.open)dialog.close();
   byId('content').hidden=nav.hidden=byId('account').hidden=byId('share').hidden=true;
   byId('gate').hidden=byId('enter').hidden=false;
   byId('gateStatus').textContent=message;
+  byId('gateStatus').classList.toggle('invalid',invalid);
+  byId('password').value='';
+  revealPassword(false);
   board=null;
   ticket++;
   byId('table').replaceChildren();
@@ -37,7 +40,10 @@ async function request(path,data){
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)
   });
   if(r.status===401){
-    gate(path==='login'?'Ссылка недействительна. Проверьте адрес или запросите новую ссылку.':'Откройте ссылку от владельца, чтобы сразу войти. Можно также вставить её ниже.');
+    if(path==='login'){
+      gate(data.username?'Неверный логин или пароль. Попробуйте ещё раз.':'Ссылка недействительна. Войдите по логину и паролю.',true);
+      if(data.username)byId('password').focus();
+    }else gate(board?'Сеанс завершён. Войдите снова.':'');
     return null;
   }
   if(!r.ok)throw Error(({429:'Слишком много попыток. Повторите через минуту.',409:'SIM уже подключена. Обновите список.',403:'Это действие доступно только владельцу.',400:'Проверьте заполненные поля.'})[r.status]||'Сервис временно недоступен. Повторите попытку.');
@@ -137,7 +143,7 @@ async function refresh(){
     board=reply;
     byId('gate').hidden=true;
     byId('content').hidden=nav.hidden=byId('account').hidden=false;
-    byId('role').textContent=board.role==='owner'?'Владелец':'Коллега';
+    byId('role').textContent=board.role==='owner'?'Владелец':'Рабочий аккаунт';
     byId('share').hidden=board.role!=='owner';
     byId('notice').hidden=true;
     if(invite&&board.sims.some(s=>s.id===invite.sim&&s.paired)){
@@ -203,15 +209,41 @@ async function issue(data,title){
   await refresh();
 }
 byId('new').onclick=newDevice;
-function showTeam(link,changed=false){
-  modal('Ссылка для коллег',
-    (changed?'<strong role="status">Новая ссылка готова. Старая больше не действует.</strong>':'')+
-    '<p>По этой ссылке коллеги сразу откроют таблицу. Они смогут смотреть результаты и снимки, скачивать Excel и добавлять SIM.</p>'+
-    '<p>Только вы можете отключать SIM на сайте и менять ссылку.</p>'+
-    '<input id="shareLink" aria-label="Ссылка для коллег" readonly>'+
+function changePassword(username,link){
+  const owner=username==='owner';
+  modal(owner?'Пароль владельца':'Пароль рабочего аккаунта',
+    '<form id="changePassword" method="post" action="./api/password">'+
+    '<label>Логин<input name="username" autocomplete="username" readonly value="'+username+'"></label>'+
+    '<label>Новый пароль<input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="128" required placeholder="От 12 до 128 знаков"></label>'+
+    '<label>Повторите пароль<input type="password" name="repeat" autocomplete="new-password" minlength="12" maxlength="128" required></label>'+
+    '<p>'+(owner?'Остальные сеансы владельца завершатся. Личная ссылка останется действительной.':
+      'Рабочие сеансы завершатся. Для входа по-прежнему подойдёт рабочая ссылка.')+'</p>'+
+    '<div class="actions"><button type="button" id="back">Отмена</button><button type="submit" class="primary">Сохранить</button></div></form>');
+  byId('back').onclick=()=>showTeam(link);
+  byId('changePassword').onsubmit=e=>{
+    e.preventDefault();
+    const form=e.target,password=form.elements.password.value;
+    if(!password.trim()||[...password].length<12)return error('Укажите пароль длиной от 12 до 128 знаков.');
+    if(password!==form.elements.repeat.value)return error('Пароли не совпадают.');
+    action(form.querySelector('[type=submit]'),async()=>{
+      if(await request('password',{username,password})&&form.isConnected){
+        showTeam(link,owner?'Пароль владельца изменён.':'Пароль рабочего аккаунта изменён.');
+      }
+    });
+  };
+}
+function showTeam(link,message=''){
+  modal('Доступ',
+    (message?'<strong role="status">'+esc(message)+'</strong>':'')+
+    '<div class="login-row"><div><h3>Владелец</h3><small>owner</small></div><button id="ownerPassword" aria-label="Сменить пароль владельца">Сменить пароль</button></div>'+
+    '<div class="login-row separate"><div><h3>Рабочий аккаунт</h3><small>work</small></div><button id="workPassword" aria-label="Сменить пароль рабочего аккаунта">Сменить пароль</button></div>'+
+    '<p>В рабочем аккаунте можно смотреть отчёты и снимки, скачивать Excel и добавлять SIM. Отключать SIM может только владелец.</p>'+
+    '<label>Быстрый вход в рабочий аккаунт<input id="shareLink" readonly></label>'+
     '<button class="primary" id="copyTeam" aria-live="polite">'+icon('link')+'Скопировать ссылку</button>'+
-    '<div id="shareOptions"><p>Ссылка работает для всех, кому её переслали.</p>'+
+    '<div id="shareOptions"><p>Любой, у кого есть ссылка, сможет войти без пароля.</p>'+
     '<button class="clean" id="rotate">Заменить ссылку</button></div>');
+  byId('ownerPassword').onclick=()=>changePassword('owner',link);
+  byId('workPassword').onclick=()=>changePassword('work',link);
   const input=byId('shareLink');
   input.value=link;
   input.onclick=()=>input.select();
@@ -221,8 +253,8 @@ function showTeam(link,changed=false){
     catch{input.select();error('Ссылка выделена. Скопируйте её вручную.')}
   };
   byId('rotate').onclick=()=>{
-    modal('Заменить ссылку для коллег?',
-      '<p>Старая ссылка перестанет работать. Коллегам придётся войти по новой. Подключённые телефоны продолжат отправлять отчёты.</p>'+
+    modal('Заменить рабочую ссылку?',
+      '<p>Старая ссылка перестанет работать, рабочие сеансы завершатся. Пароль не изменится. Телефоны продолжат отправлять отчёты.</p>'+
       '<div class="actions"><button id="back">Отмена</button><button class="danger" id="replace">Заменить ссылку</button></div>');
     byId('back').onclick=()=>showTeam(link);
     byId('replace').onclick=e=>action(e.currentTarget,()=>teamLink(true));
@@ -230,7 +262,7 @@ function showTeam(link,changed=false){
 }
 async function teamLink(rotate){
   const reply=await request('team',{rotate});
-  if(reply&&board?.role==='owner'&&(!rotate||byId('replace')))showTeam(reply.link,rotate);
+  if(reply&&board?.role==='owner'&&(!rotate||byId('replace')))showTeam(reply.link,rotate?'Новая ссылка готова. Старая больше не действует.':'');
 }
 byId('share').onclick=e=>action(e.currentTarget,()=>teamLink(false));
 byId('export').onclick=()=>{
@@ -248,8 +280,14 @@ byId('previous').onclick=()=>{d.stepDown();d.onchange()};
 byId('today').onclick=()=>{keepToday=true;refresh()};
 byId('reload').onclick=refresh;
 byId('leave').onclick=e=>action(e.currentTarget,async()=>{
-  if(await request('logout',{}))gate('Вы вышли. Чтобы вернуться, откройте ссылку для входа.');
+  if(await request('logout',{}))gate('Вы вышли из аккаунта.');
 });
+function revealPassword(visible){
+  byId('password').type=visible?'text':'password';
+  byId('reveal').setAttribute('aria-pressed',String(visible));
+  byId('reveal').setAttribute('aria-label',visible?'Скрыть пароль':'Показать пароль');
+}
+byId('reveal').onclick=()=>revealPassword(byId('password').type==='password');
 async function login(params){
   const team=params.get('team'),key=params.get('key');
   if(!team&&!key)throw Error('Для входа нужна ссылка на таблицу.');
@@ -257,10 +295,16 @@ async function login(params){
 }
 byId('enter').onsubmit=e=>{
   e.preventDefault();
-  const raw=e.target.elements.key.value.trim();
-  e.target.reset();
-  const params=raw.includes('#')?new URLSearchParams(raw.split('#')[1]):new URLSearchParams({key:raw});
-  action(e.target.querySelector('button'),()=>login(params));
+  const form=e.target;
+  const username=form.elements.username.value.trim();
+  if(!username)return form.elements.username.focus();
+  action(form.querySelector('[type=submit]'),async()=>{
+    if(await request('login',{username,password:form.elements.password.value})){
+      await refresh();
+      form.reset();
+      revealPassword(false);
+    }
+  });
 };
 async function start(){
   const code=fragment.get('pair');

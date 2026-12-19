@@ -84,11 +84,122 @@ class MonitorTest(unittest.TestCase):
         self.assertTrue(code)
         return code
 
-    def colleague(self, code):
+    def work_link_login(self, code):
         client = self.app.test_client()
         self.post("login", {"team": code}, client=client)
         self.assertEqual(self.board(client)["role"], "team")
         return client
+
+    def password_login(self, credentials):
+        client = self.app.test_client()
+        self.post("login", credentials, client=client)
+        expected = {"owner": "owner", "work": "team"}[credentials["username"]]
+        self.assertEqual(self.board(client)["role"], expected)
+        return client
+
+    def test_password_initialization_and_login_validation(self):
+        anonymous = self.app.test_client()
+        owner = dict(username="owner", password=uuid.uuid4().hex[:12])
+        work = dict(username="work", password=uuid.uuid4().hex)
+        self.post("password", owner, 401, client=anonymous)
+        self.post("password", dict(owner, password=owner["password"][:11]), 400)
+        for credentials in (owner, work):
+            self.post("password", dict(credentials, initialize=True))
+            different = dict(credentials, password=uuid.uuid4().hex, initialize=True)
+            self.post("password", different, 409)
+            self.password_login(credentials)
+        self.post("login", dict(owner, password=work["password"]), 401, client=anonymous)
+        self.post("login", dict(work, username="unknown"), 401, client=anonymous)
+        self.post("login", dict(work, key=self.key), 400, client=anonymous)
+        self.get("board?date=2026-12-15", 401, client=anonymous)
+
+    def test_password_storage_limits_and_login_throttling(self):
+        work = dict(username="work", password=uuid.uuid4().hex * 4)
+        self.post("password", dict(work, password=work["password"] + "x"), 400)
+        self.post("password", dict(work, password=" " * 12), 400)
+        self.post("password", work)
+        with closing(sqlite3.connect(self.database)) as db:
+            encoded = db.execute("SELECT password_hash FROM accounts WHERE username='work'").fetchone()[0]
+            self.assertNotIn(work["password"], encoded)
+        self.password_login(work)
+        client = self.app.test_client()
+        # A separate address exhausts its own login budget without affecting
+        # the pairing endpoint or another browser on a different network.
+        headers = {"X-Real-IP": "192.0.2.1"}
+        for _ in range(25):
+            self.post("login", {"team": "invalid"}, 401, client=client, headers=headers)
+        self.post("login", work, 429, client=client, headers=headers)
+        self.post("pair", {"code": "invalid"}, 401, client=client, headers=headers)
+        self.password_login(work)
+
+    def test_password_roles_enforce_management_rights(self):
+        owner = dict(username="owner", password=uuid.uuid4().hex)
+        work = dict(username="work", password=uuid.uuid4().hex)
+        self.post("password", owner)
+        manager = self.password_login(owner)
+        self.post("password", work, client=manager)
+        worker = self.password_login(work)
+        link = self.team_code()
+        sim, token = self.pair()
+        for member in (worker, self.work_link_login(link)):
+            self.post("revoke", {"sim": sim}, 403, client=member)
+            self.post("team", {}, 403, client=member)
+            self.post("team", {"rotate": True}, 403, client=member)
+            for username in ("work", "owner"):
+                self.post("password", dict(username=username, password=uuid.uuid4().hex),
+                          403, client=member)
+        self.post("result", result(), token=token)
+        self.assertEqual(self.board(worker)["results"], self.board(manager)["results"])
+        self.assertTrue(self.post("team", {}, client=manager).get_json()["link"].endswith(link))
+        self.post("revoke", {"sim": sim}, client=manager)
+        self.post("result", result(), 401, token=token)
+
+    def test_work_password_change_ends_work_sessions_and_preserves_links(self):
+        code = self.team_code()
+        old = dict(username="work", password=uuid.uuid4().hex)
+        self.post("password", old)
+        workers = [self.password_login(old), self.password_login(old), self.work_link_login(code)]
+        new = dict(old, password=uuid.uuid4().hex)
+        self.post("password", new)
+        for client in workers:
+            self.get("board?date=2026-12-15", 401, client=client)
+        self.post("login", old, 401, client=self.app.test_client())
+        self.password_login(new)
+        self.assertEqual(self.board()["role"], "owner")
+        self.assertEqual(self.team_code(), code)
+        self.work_link_login(code)
+
+    def test_owner_password_change_keeps_current_owner_and_personal_link(self):
+        old = dict(username="owner", password=uuid.uuid4().hex)
+        self.post("password", old)
+        current = self.password_login(old)
+        other = self.password_login(old)
+        worker = self.work_link_login(self.team_code())
+        new = dict(old, password=uuid.uuid4().hex)
+        self.post("password", new, client=current)
+        self.assertEqual(self.board(current)["role"], "owner")
+        self.assertEqual(self.board(worker)["role"], "team")
+        for client in (self.admin, other):
+            self.get("board?date=2026-12-15", 401, client=client)
+        self.post("login", old, 401, client=self.app.test_client())
+        self.password_login(new)
+        self.post("login", {"key": self.key})
+        self.assertEqual(self.board()["role"], "owner")
+
+    def test_password_logins_survive_restart(self):
+        code = self.team_code()
+        owner = dict(username="owner", password=uuid.uuid4().hex)
+        work = dict(username="work", password=uuid.uuid4().hex)
+        self.post("password", owner)
+        self.post("password", work)
+        self.app = service.create_app(str(self.database.parent), service.digest(self.key))
+        self.app.testing = True
+        self.password_login(owner)
+        self.password_login(work)
+        self.work_link_login(code)
+        personal = self.app.test_client()
+        self.post("login", {"key": self.key}, client=personal)
+        self.assertEqual(self.board(personal)["role"], "owner")
 
     def test_owner_and_shared_link_are_distinct_and_survive_restart(self):
         self.assertEqual(self.board()["role"], "owner")
@@ -98,8 +209,8 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(self.team_code(), code)
         self.post("login", {"key": code}, 401, client=anonymous)
         self.get("board?date=2026-12-15", 401, client=anonymous)
-        first = self.colleague(code)
-        second = self.colleague(code)
+        first = self.work_link_login(code)
+        second = self.work_link_login(code)
         self.post("logout", {}, client=first)
         self.get("board?date=2026-12-15", 401, client=first)
         self.assertEqual(self.board(second)["role"], "team")
@@ -111,10 +222,10 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(self.board()["role"], "owner")
         self.assertEqual(self.board(second)["role"], "team")
         self.assertEqual(self.team_code(), code)
-        self.colleague(code)
+        self.work_link_login(code)
 
     def test_team_reads_exports_and_invites_but_cannot_manage_access(self):
-        member = self.colleague(self.team_code())
+        member = self.work_link_login(self.team_code())
         self.call("OPTIONS", "invite", 403, client=member)
         invite = self.post("invite", IDENTITY, client=member).get_json()
         sim = invite["sim"]
@@ -137,7 +248,7 @@ class MonitorTest(unittest.TestCase):
 
     def test_rotation_revokes_all_team_sessions_but_keeps_phone_history_and_owner(self):
         code = self.team_code()
-        members = [self.colleague(code), self.colleague(code)]
+        members = [self.work_link_login(code), self.work_link_login(code)]
         sim, token = self.pair()
         self.post("config", CONFIG, token=token)
         self.stamp = TUESDAY
@@ -158,7 +269,7 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(board["role"], "owner")
         self.assertEqual(board["results"], history)
         self.assertEqual(board["sims"][0]["config"]["sites"], URLS)
-        member = self.colleague(replacement)
+        member = self.work_link_login(replacement)
         self.assertEqual(self.get(path, client=member).data, base64.b64decode(JPEG))
         self.post("result", result(site=URLS[1]), token=token)
         self.assertEqual(len(self.board(member)["results"]), 2)

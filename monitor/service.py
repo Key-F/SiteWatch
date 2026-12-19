@@ -19,11 +19,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import qrcode
 from flask import Flask, Response, abort, g, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash, generate_password_hash
 from reports import warning, excel, android_zone
 
 PREFIX = '/monitor'
 HOST = 'https://felgon.ru'
 COOKIE = '__Secure-sw_admin'
+PASSWORD_METHOD = 'pbkdf2:sha256:1000000'
 DAY = 86400000
 MSK = ZoneInfo('Europe/Moscow')
 STATIC = Path(__file__).parent / 'static'
@@ -51,6 +53,10 @@ CREATE TABLE IF NOT EXISTS sessions(
 CREATE TABLE IF NOT EXISTS sharing(
  id INTEGER PRIMARY KEY CHECK(id=1), nonce TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS accounts(
+ username TEXT PRIMARY KEY NOT NULL CHECK(username IN ('owner','work')),
+ password_hash TEXT NOT NULL
+);
 """
 
 def now():
@@ -69,6 +75,12 @@ def field(data, name, size, optional=False):
     value = value.strip()
     validate(optional or bool(value))
     validate(all(ord(c) >= 32 for c in value))
+    return value
+
+def password_value(data):
+    value = data.get('password')
+    validate(isinstance(value, str) and 0 < len(value) <= 128 and
+             not re.search(r'[\x00-\x1f\ud800-\udfff]', value))
     return value
 
 def number(data, key, lo, hi):
@@ -179,6 +191,15 @@ def create_app(directory, key_hash):
     def team_generation(key):
         return 'team:' + digest(key) if key else ''
 
+    def working_link(db, rotate=False):
+        key = team_key(db)
+        if rotate or key is None:
+            db.execute('INSERT OR REPLACE INTO sharing(id,nonce) VALUES(1,?)',
+                       (secrets.token_urlsafe(32),))
+            db.execute("DELETE FROM sessions WHERE generation LIKE 'team:%'")
+            key = team_key(db)
+        return key
+
     def clean():
         stamp = now()
         db = connect()
@@ -194,16 +215,19 @@ def create_app(directory, key_hash):
     clean()
     attempts = defaultdict(deque)
     lock = threading.Lock()
+    password_slots = threading.BoundedSemaphore(2)
 
     @app.before_request
     def before():
         if request.method == 'POST':
             if not request.is_json or request.headers.get('Origin',HOST) != HOST:
                 abort(403)
-            if request.endpoint in ('login','pair'):
+            if request.endpoint in ('login','pair','change_password'):
+                if request.content_length and request.content_length > 4096:
+                    abort(413)
                 ip = request.headers.get('X-Real-IP',request.remote_addr)
                 with lock:
-                    window = attempts[ip]
+                    window = attempts[(ip,request.endpoint)]
                     while window and time.monotonic()-window[0] > 60:
                         window.popleft()
                     if len(window)>=25:
@@ -284,10 +308,34 @@ def create_app(directory, key_hash):
 
     @app.post(PREFIX+'/api/login')
     def login():
+        fields = set(g.data)
+        validate(fields in ({'key'}, {'team'}, {'username','password'}))
+        account = None
+        if 'username' in fields:
+            username = field(g.data,'username',64).lower()
+            password = password_value(g.data)
+            # Use a real hash even for an unknown username. Leave SQLite free
+            # for uploads while checking the password.
+            account = g.db.execute('SELECT * FROM accounts ORDER BY username=? DESC LIMIT 1',
+                                   (username,)).fetchone()
+            if not password_slots.acquire(blocking=False):
+                abort(429)
+            try:
+                if (not account or not check_password_hash(account['password_hash'], password)
+                        or account['username'] != username):
+                    abort(401)
+            finally:
+                password_slots.release()
         session = secrets.token_urlsafe(32)
         with g.db:
             g.db.execute('BEGIN IMMEDIATE')
-            if 'team' in g.data:
+            if account is not None:
+                # A password reset during verification must win the race.
+                if not g.db.execute('SELECT 1 FROM accounts WHERE username=? AND password_hash=?',
+                                    (username,account['password_hash'])).fetchone():
+                    abort(401)
+                generation = key_hash if username == 'owner' else team_generation(working_link(g.db))
+            elif 'team' in fields:
                 value = field(g.data,'team',160)
                 expected = team_key(g.db)
                 if not expected or not hmac.compare_digest(digest(value),digest(expected)):
@@ -309,16 +357,35 @@ def create_app(directory, key_hash):
                         path=PREFIX+'/',max_age=30*86400)
         return resp
 
+    @app.post(PREFIX+'/api/password')
+    def change_password():
+        # Only the owner can reach this endpoint. The working account has
+        # exactly the same permissions for password and link sessions.
+        username = field(g.data,'username',64)
+        validate(username in ('owner','work'))
+        password = password_value(g.data)
+        validate(len(password) >= 12 and bool(password.strip()))
+        initialize = flag(g.data,'initialize') if 'initialize' in g.data else False
+        with g.db:
+            if initialize and g.db.execute('SELECT 1 FROM accounts WHERE username=?',
+                                           (username,)).fetchone():
+                abort(409)
+            encoded = generate_password_hash(password,method=PASSWORD_METHOD)
+            g.db.execute('INSERT OR REPLACE INTO accounts(username,password_hash) VALUES(?,?)',
+                         (username,encoded))
+            if not initialize:
+                if username == 'owner':
+                    g.db.execute('DELETE FROM sessions WHERE generation=? AND token<>?',
+                                 (key_hash,g.session))
+                else:
+                    g.db.execute("DELETE FROM sessions WHERE generation LIKE 'team:%'")
+        return jsonify(ok=True)
+
     @app.post(PREFIX+'/api/team')
     def share():
         rotate = flag(g.data,'rotate') if 'rotate' in g.data else False
         with g.db:
-            key = team_key(g.db)
-            if rotate or key is None:
-                g.db.execute('INSERT OR REPLACE INTO sharing(id,nonce) VALUES(1,?)',
-                             (secrets.token_urlsafe(32),))
-                g.db.execute("DELETE FROM sessions WHERE generation LIKE 'team:%'")
-                key = team_key(g.db)
+            key = working_link(g.db,rotate)
         return jsonify(link=HOST+PREFIX+'/#team='+key)
 
     @app.post(PREFIX+'/api/logout')
