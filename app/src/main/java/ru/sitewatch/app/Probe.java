@@ -139,7 +139,7 @@ public final class Probe {
                     c.setUseCaches(false);
                     c.setConnectTimeout(timeLeft(start));
                     c.setReadTimeout(timeLeft(start));
-                    c.setRequestProperty("User-Agent", "SiteWatch/1.4");
+                    c.setRequestProperty("User-Agent", "SiteWatch/1.5");
                     c.setRequestProperty("Cache-Control", "no-cache");
                     c.setRequestProperty("Accept-Encoding", "gzip");
                     c.setRequestProperty("Connection", "close");

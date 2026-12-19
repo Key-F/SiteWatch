@@ -8,7 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Only URLs and measured responses are durable. The response body is never stored. */
+/** Local history and, for paired devices only, a separate delivery queue. */
 final class Store extends SQLiteOpenHelper {
     private static Store singleton;
     static synchronized Store get(Context c) {
@@ -17,7 +17,7 @@ final class Store extends SQLiteOpenHelper {
     }
 
     private Store(Context context) {
-        super(context, "watch.db", null, 2);
+        super(context, "watch.db", null, 3);
         setWriteAheadLoggingEnabled(true);
     }
 
@@ -37,6 +37,7 @@ final class Store extends SQLiteOpenHelper {
         createRunIndex(db);
         db.execSQL("CREATE TABLE shots (entry INTEGER PRIMARY KEY REFERENCES checks(id) ON DELETE CASCADE,"
                 + " image BLOB NOT NULL)");
+        Sync.create(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int old, int version) {
@@ -45,6 +46,7 @@ final class Store extends SQLiteOpenHelper {
             db.execSQL("DROP INDEX IF EXISTS once_per_run");
             createRunIndex(db);
         }
+        if (old < 3) Sync.create(db);
     }
 
     // Keep old history, but an interrupted pre-1.3 batch cannot prove mobile access.
@@ -146,6 +148,11 @@ final class Store extends SQLiteOpenHelper {
     }
 
     boolean record(Site site, long planned, long started, String zone, Probe.Result r, byte[] jpeg, String note, int route) {
+        return record(site, planned, started, zone, r, jpeg, note, route, null);
+    }
+
+    boolean record(Site site, long planned, long started, String zone, Probe.Result r, byte[] jpeg,
+                   String note, int route, String session) {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
@@ -159,6 +166,7 @@ final class Store extends SQLiteOpenHelper {
             v.put("sha", r.sha256); v.put("bytes", r.bytes); v.put("partial", r.truncated);
             v.put("preview", jpeg == null ? note : "webview:" + note);
             long id = db.insertOrThrow("checks", null, v);
+            if (session != null) Sync.enqueue(db, session, site.url, planned, started, zone, r, jpeg, note, route);
             if (jpeg != null) {
                 ContentValues shot = new ContentValues();
                 shot.put("entry", id); shot.put("image", jpeg);

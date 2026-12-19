@@ -1,0 +1,6 @@
+*
+!requirements.txt
+!service.py
+!reports.py
+!static
+!static/**

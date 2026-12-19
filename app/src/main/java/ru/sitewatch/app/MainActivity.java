@@ -48,12 +48,18 @@ public final class MainActivity extends Screen {
     private Store.Entry detail;
     private Store.Site selected;
     private int previousScroll;
+    private final MonitorPanel monitor = new MonitorPanel(this);
+    private String pendingCode;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         db = Store.get(this);
         ResultNotifications.prepare(this);
-        if (state == null && ResultNotifications.HISTORY.equals(getIntent().getAction())) tab = 1;
+        if (state == null) {
+            pendingCode = monitor.readLink(getIntent());
+            if (pendingCode != null) tab = 2;
+            else if (ResultNotifications.HISTORY.equals(getIntent().getAction())) tab = 1;
+        }
         if (state != null) {
             tab = state.getInt("tab");
             limit = state.getInt("limit", 30);
@@ -90,7 +96,12 @@ public final class MainActivity extends Screen {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (ResultNotifications.HISTORY.equals(intent.getAction())) go(1);
+        pendingCode = monitor.readLink(intent);
+        if (pendingCode != null) go(2);
+        else if (ResultNotifications.HISTORY.equals(intent.getAction())) {
+            monitor.dismiss();
+            go(1);
+        }
     }
 
     @Override public void onSaveInstanceState(Bundle state) {
@@ -106,17 +117,28 @@ public final class MainActivity extends Screen {
         super.onResume();
         schedulerError = !Scheduler.sync(this, false);
         Runner.listener = () -> { if (!inDetail() && tab != 2) render(); };
+        Sync.listener = monitor::refresh;
         render();
         if (ResultNotifications.permissionMissing(this)
                 && !getPreferences(MODE_PRIVATE).getBoolean("notificationsAsked", false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("notificationsAsked", true).apply();
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
-        }
+        } else showPendingCode();
+    }
+
+    private void showPendingCode() {
+        if (pendingCode == null || isFinishing() || isDestroyed()) return;
+        String code = pendingCode;
+        pendingCode = null;
+        monitor.open(code);
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code, permissions, grants);
-        if (code == REQUEST_NOTIFICATIONS) render();
+        if (code == REQUEST_NOTIFICATIONS) {
+            render();
+            showPendingCode();
+        }
     }
 
     private void notificationSettings() {
@@ -130,7 +152,13 @@ public final class MainActivity extends Screen {
 
     @Override public void onPause() {
         Runner.listener = null;
+        Sync.listener = null;
         super.onPause();
+    }
+
+    @Override public void onDestroy() {
+        monitor.dismiss();
+        super.onDestroy();
     }
 
     private boolean inDetail() { return selected != null || detail != null; }
@@ -160,6 +188,7 @@ public final class MainActivity extends Screen {
     }
 
     private void render() {
+        monitor.detach();
         body.removeAllViews();
         nav.removeAllViews();
         LinearLayout header = line(body, group(true), 0);
@@ -325,7 +354,8 @@ public final class MainActivity extends Screen {
         text(body, "На телефоне хранятся последние 500 записей и 40 снимков.", 13, MUTED, false, 14);
         line(body, button("Очистить журнал", R.drawable.ic_trash, PAPER, BAD, () ->
                 new AlertDialog.Builder(this).setTitle("Очистить журнал?")
-                    .setMessage("Все записи и снимки в приложении будут удалены. Список сайтов и расписание сохранятся.")
+                    .setMessage("Все записи и снимки из журнала на телефоне будут удалены. Список сайтов и расписание сохранятся."
+                            + (Sync.state(this).paired ? "\n\nДанные на felgon.ru и очередь отправки сохранятся." : ""))
                     .setNegativeButton("Отмена", null).setPositiveButton("Удалить", (dialog, id) -> {
                         db.clearHistory();
                         render();
@@ -385,6 +415,7 @@ public final class MainActivity extends Screen {
         String timing = "Время телефона · " + zone;
         if (p.enabled && !db.hasSites()) timing = "Добавьте хотя бы один сайт.";
         text(tile, timing, 14, MUTED, false, 5);
+        monitor.attach(body);
         LinearLayout alerts = panel(body, 12);
         LinearLayout status = line(alerts, group(true), 0);
         flex(status, label("Уведомления", 17, INK, true), 0);
@@ -579,7 +610,7 @@ public final class MainActivity extends Screen {
             .setMessage("Приложение открывает страницы через SIM для интернета, даже при подключении к Wi‑Fi. Если мобильной сети нет, сайты остаются непроверенными. Ответ HTTP 2xx после переходов означает, что ресурс ответил успешно. Вход в аккаунт и работу функций сайта приложение не проверяет.\n\n"
                     + "Если телефон спит, Android может перенести запуск. Проверьте раздел «Расписание → Работа в фоне». После принудительной остановки откройте приложение снова.\n\n"
                     + "Для снимка встроенный браузер повторно открывает страницу и загружает картинки, стили, шрифты и скрипты. Некоторые элементы могут не загрузиться. Экран телефона не снимается. Отключить снимки можно в расписании.\n\n"
-                    + "Адреса, результаты и снимки остаются в приложении. Сохранить журнал в отдельный HTML-файл можно на вкладке «Журнал».")
+                    + "Журнал хранится на телефоне. Его можно сохранить в HTML на вкладке «Журнал». Если подключить общий мониторинг в расписании, приложение также отправит на felgon.ru список сайтов, расписание, новые результаты и снимки. Для отправки может использоваться Wi‑Fi.")
             .setPositiveButton("Понятно", null).show();
     }
 

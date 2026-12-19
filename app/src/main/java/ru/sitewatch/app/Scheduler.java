@@ -103,6 +103,7 @@ final class Scheduler {
     static boolean sync(Context c, boolean resetClock) {
         JobScheduler js = c.getSystemService(JobScheduler.class);
         Plan plan = read(c);
+        Sync.config(c);
         if (!plan.enabled || !Store.get(c).hasSites()) {
             prefs(c).edit().remove(DUE).remove("id").apply();
             js.cancel(A);

@@ -17,3 +17,8 @@ preview/
 *.db
 *.db-*
 *.log
+.env
+*.sqlite*
+__pycache__/
+*.pyc
+monitor/data/

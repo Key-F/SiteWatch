@@ -1,0 +1,256 @@
+"""Flask integration tests. Each test owns a fresh local database and a fake clock."""
+
+import base64
+import sqlite3
+import tempfile
+import unittest
+import uuid
+from contextlib import closing
+from datetime import datetime
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+import service
+
+
+MINUTE = 60_000
+TUESDAY = int(datetime.fromisoformat("2026-12-15T10:00:00+03:00").timestamp()) * 1000
+URLS = ["https://example.org/", "https://example.org/login"]
+IDENTITY = {"operator": "Оператор", "location": "Москва", "label": "SIM 1"}
+CONFIG = dict(enabled=True, shots=True, revision=1, zone="Europe/Moscow",
+              days=[[], [600], [], [], [600], [], []], sites=URLS)
+JPEG = ("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////"
+        "2wBDAf//////////////////////////////////////////////////////////////////////////////////////"
+        "wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/"
+        "8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJwAB//Z")
+
+
+def result(**values):
+    return dict(dict(id=str(uuid.uuid4()), started=TUESDAY, planned=TUESDAY, site=URLS[0],
+                     route="mobile", code=200, ok=True, detail="HTTP 200", duration=105,
+                     note="", zone="Europe/Moscow"), **values)
+
+
+class MonitorTest(unittest.TestCase):
+    def setUp(self):
+        self.stamp = TUESDAY - MINUTE
+        clock = patch.object(service, "now", side_effect=lambda: self.stamp)
+        clock.start()
+        self.addCleanup(clock.stop)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database = Path(directory.name) / "monitor.db"
+        self.key = str(uuid.uuid4())
+        self.app = service.create_app(directory.name, service.digest(self.key))
+        self.app.testing = True
+        self.admin = self.app.test_client()
+        self.phone = self.app.test_client()
+        self.cookie = self.post("login", {"key": self.key}).headers["Set-Cookie"]
+
+    def call(self, method, path, status, phone=False, token=None, **kw):
+        client = self.phone if phone or token else self.admin
+        headers = kw.pop("headers", {})
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        response = client.open(service.PREFIX + "/api/" + path, base_url=service.HOST,
+                               method=method, headers=headers, **kw)
+        self.assertEqual(response.status_code, status, path)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        return response
+
+    def post(self, path, data, status=200, **kw):
+        return self.call("POST", path, status, json=data, **kw)
+
+    def get(self, path, status=200, **kw):
+        return self.call("GET", path, status, **kw)
+
+    def board(self):
+        return self.get("board?date=2026-12-15").get_json()
+
+    def pair(self, identity=None):
+        invite = self.post("invite", identity or IDENTITY).get_json()
+        paired = self.post("pair", {"code": invite["code"]}, phone=True).get_json()
+        return invite["sim"], paired["token"]
+
+    def test_login_rights_logout_and_session_expiry(self):
+        for flag in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/monitor/"):
+            self.assertIn(flag, self.cookie)
+        self.post("login", {"key": "wrong"}, 401, phone=True)
+        self.get("board?date=2026-12-15", 401, phone=True)
+        self.post("invite", IDENTITY, 401, phone=True)
+        self.post("invite", IDENTITY, 403, headers={"Origin": "https://example.org"})
+        self.call("POST", "invite", 403, data={"label": "test"})
+        sim, token = self.pair()
+        self.post("config", CONFIG, 401)
+        self.post("result", result(), 401)
+        self.get("export?date=2026-12-15", 401, token=token)
+        self.get("board?date=2026-12-15", 401, token=token)
+        self.post("revoke", {"sim": sim}, 401, token=token)
+        self.post("logout", {})
+        self.get("board?date=2026-12-15", 401)
+        self.post("login", {"key": self.key})
+        self.stamp += 30 * service.DAY
+        self.get("board?date=2026-12-15", 401)
+
+    def test_invites_expiry_replacement_and_single_use(self):
+        first = self.post("invite", IDENTITY).get_json()
+        self.assertEqual(first["expires"], self.stamp + 15 * MINUTE)
+        self.assertTrue(first["link"].endswith("#pair=" + first["code"]))
+        self.assertTrue(first["qr"].startswith("data:image/svg+xml;base64,"))
+        self.stamp = first["expires"]
+        self.post("pair", {"code": first["code"]}, 401, phone=True)
+        sim = {"sim": first["sim"]}
+        old = self.post("invite", sim).get_json()
+        current = self.post("invite", sim).get_json()
+        self.post("pair", {"code": old["code"]}, 401, phone=True)
+        code = current["code"].lower()
+        data = {"code": code[:4] + "-" + code[4:8] + " " + code[8:]}
+        paired = self.post("pair", data, phone=True).get_json()
+        self.assertTrue(paired.pop("token"))
+        self.assertEqual(paired, IDENTITY)
+        self.post("pair", data, 401, phone=True)
+        self.post("invite", sim, 409)
+        device = self.board()["sims"][0]
+        self.assertEqual(device["paired"], self.stamp)
+        self.assertNotIn("token", device)
+        self.assertNotIn("invite", device)
+
+    def test_config_ignores_old_revisions_and_distinguishes_schedule_changes(self):
+        _, token = self.pair()
+        received = self.stamp
+        days = [[], [1080, 600, 600], [], [], [], [], []]
+        payload = dict(CONFIG, days=days, revision=4)
+        self.post("config", payload, token=token)
+        self.stamp += 2 * MINUTE
+        for rev in (3, 4):
+            self.post("config", dict(CONFIG, enabled=False, revision=rev), token=token)
+        saved = self.board()["sims"][0]["config"]
+        self.assertEqual(saved["days"][1], [600, 1080])
+        self.assertTrue(saved["enabled"])
+        self.assertEqual(saved["revision"], 4)
+        self.post("config", dict(payload, revision=5, shots=False), token=token)
+        self.assertEqual(self.board()["sims"][0]["config"]["received"], received)
+        self.post("config", dict(CONFIG, revision=6), token=token)
+        self.assertEqual(self.board()["sims"][0]["config"]["received"], self.stamp)
+        self.post("config", dict(CONFIG, revision=7, days=[[1440]] * 7), 400, token=token)
+        self.stamp += 45 * MINUTE
+        self.assertIsNone(self.board()["sims"][0]["warning"])
+
+    def test_warning_after_30_minutes_and_late_results(self):
+        _, token = self.pair()
+        self.post("config", CONFIG, token=token)
+        self.stamp = TUESDAY + 30 * MINUTE - 1
+        self.post("result", result(planned=0), token=token)
+        self.assertIsNone(self.board()["sims"][0]["warning"])
+        self.stamp += 1
+        self.assertEqual(self.board()["sims"][0]["warning"],
+                         dict(planned=TUESDAY, zone=CONFIG["zone"], missing=URLS))
+        self.post("result", result(route="skipped", code=0, ok=False, detail="Нет SIM"), token=token)
+        self.assertEqual(self.board()["sims"][0]["warning"]["missing"], URLS[1:])
+        self.post("result", result(site=URLS[1], code=503, ok=False, detail="Ошибка"), token=token)
+        self.assertIsNone(self.board()["sims"][0]["warning"])
+
+    def test_ten_independent_phones_with_two_daily_slots(self):
+        phones = []
+        for i in range(10):
+            sim, token = self.pair(dict(IDENTITY, label=f"SIM {i + 1}"))
+            self.post("config", dict(CONFIG, days=[[600 + i, 1080 + i]] * 7), token=token)
+            phones.append((sim, token))
+        for offset in (0, 480):
+            for i, (sim, token) in enumerate(phones):
+                self.stamp = TUESDAY + (offset + i) * MINUTE
+                for url in URLS:
+                    if offset == 480 and i == 3 and url == URLS[1]:
+                        continue
+                    report = result(site=url, started=self.stamp + 100, planned=self.stamp)
+                    self.post("result", report, token=token)
+        self.stamp = TUESDAY + (480 + 30 + 9) * MINUTE
+        board = self.board()
+        self.assertEqual(len(board["results"]), 39)
+        warnings = {s["id"]: s["warning"]["missing"] for s in board["sims"] if s["warning"]}
+        self.assertEqual(warnings, {phones[3][0]: [URLS[1]]})
+        due = TUESDAY + (480 + 3) * MINUTE
+        self.post("result", result(site=URLS[1], started=due, planned=due), token=phones[3][1])
+        board = self.board()
+        self.assertFalse(any(s["warning"] for s in board["sims"]))
+        self.assertEqual(len(board["results"]), 40)
+
+    def test_idempotent_result_and_private_photo_retention(self):
+        sim, token = self.pair()
+        other, other_token = self.pair(dict(IDENTITY, label="SIM 2"))
+        self.stamp = TUESDAY + service.DAY
+        data = result(jpeg=JPEG)
+        self.post("result", data, token=token)
+        self.post("result", dict(data, duration=888, jpeg=""), token=token)
+        self.post("result", dict(data, jpeg=""), token=other_token)
+        rows = self.board()["results"]
+        self.assertEqual(len(rows), 2)
+        saved = next(r for r in rows if r["sim"] == sim)
+        self.assertTrue(saved["shot"])
+        self.assertNotIn("jpeg", saved)
+        self.assertEqual(saved["duration"], 105)
+        path = f"shot/{sim}/{data['id']}"
+        self.get(path, 401, phone=True)
+        self.get(path, 401, token=token)
+        self.get(f"shot/{other}/{data['id']}", 404)
+        self.stamp = TUESDAY + 90 * service.DAY - 1
+        self.post("login", {"key": self.key})
+        photo = self.get(path)
+        self.assertEqual(photo.mimetype, "image/jpeg")
+        self.assertEqual(photo.data, base64.b64decode(JPEG))
+        self.stamp += 1
+        self.get(path, 404)
+        self.app.cleanup()
+        self.post("result", data, token=token)
+        self.post("result", result(jpeg=JPEG), token=token)
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM shots").fetchone()[0], 0)
+        rows = self.board()["results"]
+        self.assertEqual(len(rows), 3)
+        self.assertFalse(any(row["shot"] for row in rows))
+
+    def test_validation_daily_board_and_range_export(self):
+        _, token = self.pair()
+        for data in (result(jpeg="!!"), result(code=500), result(route="skipped", ok=False),
+                     result(site="https://example.org:invalid/")):
+            self.post("result", data, 400, token=token)
+        midnight = TUESDAY - 10 * 60 * MINUTE
+        for started in (midnight - 1, midnight, midnight + service.DAY - 1, midnight + service.DAY):
+            self.post("result", result(started=started, planned=0), token=token)
+        self.assertEqual([r["started"] for r in self.board()["results"]],
+                         [midnight + service.DAY - 1, midnight])
+        self.get("export?date=invalid", 400)
+        self.get("export?date=2026-12-16&end=2026-12-15", 400)
+        self.get("board?date=2026-12-15&end=2026-12-16", 400)
+        response = self.get("export?date=2026-12-15&end=2026-12-16")
+        self.assertIn("spreadsheetml.sheet", response.mimetype)
+        self.assertIn("SiteWatch-2026-12-15.xlsx", response.headers["Content-Disposition"])
+        with ZipFile(BytesIO(response.data)) as archive:
+            sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        self.assertEqual(len(sheet.findall(".//{*}row")), 4)  # header + 3 records
+
+    def test_admin_revocation_and_device_unpair_preserve_history(self):
+        sim, token = self.pair()
+        _, other_token = self.pair(dict(IDENTITY, label="SIM 2"))
+        self.post("config", CONFIG, token=token)
+        self.stamp = TUESDAY + 31 * MINUTE
+        self.post("result", result(), token=token)
+        self.post("revoke", {"sim": sim})
+        self.post("result", result(), 401, token=token)
+        self.post("config", CONFIG, 401, token=token)
+        self.post("invite", {"sim": sim}, 409)
+        self.post("result", result(), token=other_token)
+        self.post("unpair", {}, token=other_token)
+        self.post("result", result(), 401, token=other_token)
+        data = self.board()
+        self.assertEqual(len(data["results"]), 2)
+        for device in data["sims"]:
+            self.assertTrue(device["revoked"])
+            self.assertIsNone(device["warning"])
+
+
+if __name__ == "__main__":
+    unittest.main()

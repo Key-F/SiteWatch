@@ -15,6 +15,7 @@ final class Runner {
     private static final Handler ui = new Handler(Looper.getMainLooper());
     static Runnable listener;
     static int active;
+    static volatile boolean measuring;
     static String error;
     private static void notifyUi() { if (listener != null) listener.run(); }
 
@@ -25,8 +26,10 @@ final class Runner {
         notifyUi();
         CheckSummary summary = new CheckSummary();
         FutureTask<Boolean> task = new FutureTask<Boolean>(() -> {
+            measuring = true;
             try (MobileNetwork mobile = new MobileNetwork(c)) {
                 Store db = Store.get(c);
+                String session = Sync.session(db.getReadableDatabase());
                 db.includeSavedChecks(planned, summary);
                 mobile.acquire();
                 for (Store.Site site : db.sites()) {
@@ -54,7 +57,9 @@ final class Runner {
                     }
                     if (Thread.currentThread().isInterrupted()) return false;
                     if (db.record(site, planned, started, zone, response, image, note,
-                            requested ? Store.MOBILE : Store.SKIPPED)) {
+                            requested ? Store.MOBILE : Store.SKIPPED, session)) {
+                        // Keep a fallback even if Android kills the process during the next site.
+                        if (session != null) Sync.reserve(c);
                         summary.add(site.url, response.ok, response.code, response.detail);
                     }
                     ui.post(Runner::notifyUi);
@@ -66,6 +71,10 @@ final class Runner {
             } catch (RuntimeException ex) {
                 ui.post(() -> error = "Не удалось завершить проверку. Проверьте свободное место и повторите.");
                 return false;
+            } finally {
+                // The WebView process binding and the cellular request have both been released.
+                measuring = false;
+                Sync.schedule(c);
             }
         }) {
             @Override protected void done() {
