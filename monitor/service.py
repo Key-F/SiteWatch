@@ -48,6 +48,9 @@ CREATE INDEX IF NOT EXISTS expiry ON shots(expires);
 CREATE TABLE IF NOT EXISTS sessions(
  token TEXT PRIMARY KEY, expires INTEGER NOT NULL, generation TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sharing(
+ id INTEGER PRIMARY KEY CHECK(id=1), nonce TEXT NOT NULL
+);
 """
 
 def now():
@@ -163,13 +166,27 @@ def create_app(directory, key_hash):
     db.executescript(DDL)
     db.close()
 
+    def team_key(db):
+        # A reusable link that the owner can copy again. Neither the link nor
+        # the owner's login key needs to be stored in this table.
+        row = db.execute('SELECT nonce FROM sharing WHERE id=1').fetchone()
+        if not row:
+            return None
+        msg = ('sitewatch/team/' + row['nonce']).encode()
+        mac = hmac.digest(bytes.fromhex(key_hash), msg, 'sha256')
+        return base64.urlsafe_b64encode(mac).decode().rstrip('=')
+
+    def team_generation(key):
+        return 'team:' + digest(key) if key else ''
+
     def clean():
         stamp = now()
         db = connect()
         try:
             with db:
                 db.execute('DELETE FROM shots WHERE expires<=?', (stamp,))
-                db.execute('DELETE FROM sessions WHERE expires<=? OR generation<>?', (stamp,key_hash))
+                db.execute('DELETE FROM sessions WHERE expires<=? OR generation NOT IN (?,?)',
+                           (stamp,key_hash,team_generation(team_key(db))))
                 db.execute('UPDATE sims SET invite=NULL WHERE expires<=? AND invite IS NOT NULL',(stamp,))
         finally:
             db.close()
@@ -212,9 +229,23 @@ def create_app(directory, key_hash):
             if not g.sim:
                 abort(401)
         else:
+            if request.method == 'POST':
+                g.db.execute('BEGIN IMMEDIATE')
             g.session = digest(request.cookies.get(COOKIE,''))
-            if not g.db.execute('SELECT 1 FROM sessions WHERE token=? AND expires>? AND generation=?',
-                                (g.session,now(),key_hash)).fetchone():
+            row = g.db.execute('SELECT generation FROM sessions WHERE token=? AND expires>?',
+                               (g.session,now())).fetchone()
+            if not row:
+                abort(401)
+            if row['generation'] == key_hash:
+                g.role = 'owner'
+            elif row['generation'].startswith('team:') and row['generation'] == team_generation(team_key(g.db)):
+                g.role = 'team'
+                # Deny any future administrative actions by default. An existing
+                # invitation cannot be replaced by a colleague, even before pairing.
+                if request.endpoint not in ('board','shot','export','logout') and not (
+                        request.endpoint == 'invite' and request.method == 'POST' and 'sim' not in g.data):
+                    abort(403)
+            else:
                 abort(401)
 
     @app.teardown_request
@@ -253,17 +284,42 @@ def create_app(directory, key_hash):
 
     @app.post(PREFIX+'/api/login')
     def login():
-        key = field(g.data,'key',160)
-        if not hmac.compare_digest(digest(key),key_hash):
-            abort(401)
         session = secrets.token_urlsafe(32)
         with g.db:
+            g.db.execute('BEGIN IMMEDIATE')
+            if 'team' in g.data:
+                value = field(g.data,'team',160)
+                expected = team_key(g.db)
+                if not expected or not hmac.compare_digest(digest(value),digest(expected)):
+                    abort(401)
+                generation = team_generation(expected)
+            else:
+                key = field(g.data,'key',160)
+                if not hmac.compare_digest(digest(key),key_hash):
+                    abort(401)
+                # Keep the original format for existing owner sessions.
+                generation = key_hash
+            previous = request.cookies.get(COOKIE)
+            if previous:
+                g.db.execute('DELETE FROM sessions WHERE token=?',(digest(previous),))
             g.db.execute('INSERT INTO sessions VALUES (?,?,?)',
-                         (digest(session),now()+30*DAY,key_hash))
+                         (digest(session),now()+30*DAY,generation))
         resp = jsonify(ok=True)
         resp.set_cookie(COOKIE,session,secure=True,httponly=True,samesite='Strict',
                         path=PREFIX+'/',max_age=30*86400)
         return resp
+
+    @app.post(PREFIX+'/api/team')
+    def share():
+        rotate = flag(g.data,'rotate') if 'rotate' in g.data else False
+        with g.db:
+            key = team_key(g.db)
+            if rotate or key is None:
+                g.db.execute('INSERT OR REPLACE INTO sharing(id,nonce) VALUES(1,?)',
+                             (secrets.token_urlsafe(32),))
+                g.db.execute("DELETE FROM sessions WHERE generation LIKE 'team:%'")
+                key = team_key(g.db)
+        return jsonify(link=HOST+PREFIX+'/#team='+key)
 
     @app.post(PREFIX+'/api/logout')
     def logout():
@@ -387,7 +443,7 @@ def create_app(directory, key_hash):
                     'SELECT planned,payload FROM results WHERE sim=? AND planned>=?',(s['id'],stamp-9*DAY))]
                 s['warning'] = warning(c,recent,stamp)
             devices.append(s)
-        return jsonify(sims=devices,results=list(rows(start,end)),now=stamp)
+        return jsonify(role=g.role,sims=devices,results=list(rows(start,end)),now=stamp)
 
     @app.get(PREFIX+'/api/export')
     def export():

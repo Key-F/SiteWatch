@@ -50,8 +50,9 @@ class MonitorTest(unittest.TestCase):
         self.phone = self.app.test_client()
         self.cookie = self.post("login", {"key": self.key}).headers["Set-Cookie"]
 
-    def call(self, method, path, status, phone=False, token=None, **kw):
-        client = self.phone if phone or token else self.admin
+    def call(self, method, path, status, phone=False, token=None, client=None, **kw):
+        if client is None:
+            client = self.phone if phone or token else self.admin
         headers = kw.pop("headers", {})
         if token:
             headers["Authorization"] = "Bearer " + token
@@ -67,13 +68,100 @@ class MonitorTest(unittest.TestCase):
     def get(self, path, status=200, **kw):
         return self.call("GET", path, status, **kw)
 
-    def board(self):
-        return self.get("board?date=2026-12-15").get_json()
+    def board(self, client=None):
+        return self.get("board?date=2026-12-15", client=client).get_json()
 
     def pair(self, identity=None):
         invite = self.post("invite", identity or IDENTITY).get_json()
         paired = self.post("pair", {"code": invite["code"]}, phone=True).get_json()
         return invite["sim"], paired["token"]
+
+    def team_code(self, rotate=False):
+        link = self.post("team", {"rotate": True} if rotate else {}).get_json()["link"]
+        prefix = "https://felgon.ru/monitor/#team="
+        self.assertTrue(link.startswith(prefix))
+        code = link[len(prefix):]
+        self.assertTrue(code)
+        return code
+
+    def colleague(self, code):
+        client = self.app.test_client()
+        self.post("login", {"team": code}, client=client)
+        self.assertEqual(self.board(client)["role"], "team")
+        return client
+
+    def test_owner_and_shared_link_are_distinct_and_survive_restart(self):
+        self.assertEqual(self.board()["role"], "owner")
+        anonymous = self.app.test_client()
+        self.post("team", {}, 401, client=anonymous)
+        code = self.team_code()
+        self.assertEqual(self.team_code(), code)
+        self.post("login", {"key": code}, 401, client=anonymous)
+        self.get("board?date=2026-12-15", 401, client=anonymous)
+        first = self.colleague(code)
+        second = self.colleague(code)
+        self.post("logout", {}, client=first)
+        self.get("board?date=2026-12-15", 401, client=first)
+        self.assertEqual(self.board(second)["role"], "team")
+
+        # Retain each browser's cookie jar while the WSGI app restarts.
+        self.app = service.create_app(str(self.database.parent), service.digest(self.key))
+        self.app.testing = True
+        self.admin.application = second.application = self.app
+        self.assertEqual(self.board()["role"], "owner")
+        self.assertEqual(self.board(second)["role"], "team")
+        self.assertEqual(self.team_code(), code)
+        self.colleague(code)
+
+    def test_team_reads_exports_and_invites_but_cannot_manage_access(self):
+        member = self.colleague(self.team_code())
+        self.call("OPTIONS", "invite", 403, client=member)
+        invite = self.post("invite", IDENTITY, client=member).get_json()
+        sim = invite["sim"]
+        self.post("invite", {"sim": sim}, 403, client=member)
+        self.post("team", {}, 403, client=member)
+        self.post("team", {"rotate": True}, 403, client=member)
+        paired = self.post("pair", {"code": invite["code"]}, phone=True).get_json()
+        self.post("revoke", {"sim": sim}, 403, client=member)
+        self.post("unpair", {}, 401, client=member)
+        self.stamp = TUESDAY
+        record = result(jpeg=JPEG)
+        self.post("result", record, token=paired["token"])
+        self.assertEqual(self.board(member)["results"], self.board()["results"])
+        shot = self.get(f"shot/{sim}/{record['id']}", client=member)
+        self.assertEqual(shot.data, base64.b64decode(JPEG))
+        report = self.get("export?date=2026-12-15", client=member)
+        with ZipFile(BytesIO(report.data)) as archive:
+            sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        self.assertEqual(len(sheet.findall(".//{*}row")), 2)
+
+    def test_rotation_revokes_all_team_sessions_but_keeps_phone_history_and_owner(self):
+        code = self.team_code()
+        members = [self.colleague(code), self.colleague(code)]
+        sim, token = self.pair()
+        self.post("config", CONFIG, token=token)
+        self.stamp = TUESDAY
+        record = result(jpeg=JPEG)
+        self.post("result", record, token=token)
+        history = self.board()["results"]
+        path = f"shot/{sim}/{record['id']}"
+        replacement = self.team_code(rotate=True)
+        self.assertNotEqual(replacement, code)
+        self.assertEqual(self.team_code(), replacement)
+        for member in members:
+            self.get("board?date=2026-12-15", 401, client=member)
+            self.get("export?date=2026-12-15", 401, client=member)
+            self.get(path, 401, client=member)
+            self.post("invite", IDENTITY, 401, client=member)
+        self.post("login", {"team": code}, 401, client=self.app.test_client())
+        board = self.board()
+        self.assertEqual(board["role"], "owner")
+        self.assertEqual(board["results"], history)
+        self.assertEqual(board["sims"][0]["config"]["sites"], URLS)
+        member = self.colleague(replacement)
+        self.assertEqual(self.get(path, client=member).data, base64.b64decode(JPEG))
+        self.post("result", result(site=URLS[1]), token=token)
+        self.assertEqual(len(self.board(member)["results"]), 2)
 
     def test_login_rights_logout_and_session_expiry(self):
         for flag in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/monitor/"):

@@ -24,7 +24,7 @@ function error(msg){
 }
 function gate(message){
   if(dialog.open)dialog.close();
-  byId('content').hidden=nav.hidden=byId('leave').hidden=true;
+  byId('content').hidden=nav.hidden=byId('account').hidden=byId('share').hidden=true;
   byId('gate').hidden=byId('enter').hidden=false;
   byId('gateStatus').textContent=message;
   board=null;
@@ -37,10 +37,10 @@ async function request(path,data){
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)
   });
   if(r.status===401){
-    gate(path==='login'?'Ссылка недействительна. Проверьте адрес для входа.':'Для просмотра отчётов откройте свою закрытую ссылку.');
+    gate(path==='login'?'Ссылка недействительна. Проверьте адрес или запросите новую ссылку.':'Откройте ссылку от владельца, чтобы сразу войти. Можно также вставить её ниже.');
     return null;
   }
-  if(!r.ok)throw Error(({429:'Слишком много попыток. Повторите через минуту.',409:'SIM уже подключена. Обновите список.',400:'Проверьте заполненные поля.'})[r.status]||'Сервис временно недоступен. Повторите попытку.');
+  if(!r.ok)throw Error(({429:'Слишком много попыток. Повторите через минуту.',409:'SIM уже подключена. Обновите список.',403:'Это действие доступно только владельцу.',400:'Проверьте заполненные поля.'})[r.status]||'Сервис временно недоступен. Повторите попытку.');
   return await r.json();
 }
 function modal(title,html){
@@ -133,9 +133,12 @@ async function refresh(){
   try{
     const reply=await request('board?date='+d.value);
     if(!reply||ticket!==n)return;
+    if(board&&board.role!==reply.role&&dialog.open)dialog.close();
     board=reply;
     byId('gate').hidden=true;
-    byId('content').hidden=nav.hidden=byId('leave').hidden=false;
+    byId('content').hidden=nav.hidden=byId('account').hidden=false;
+    byId('role').textContent=board.role==='owner'?'Владелец':'Коллега';
+    byId('share').hidden=board.role!=='owner';
     byId('notice').hidden=true;
     if(invite&&board.sims.some(s=>s.id===invite.sim&&s.paired)){
       dialog.close();invite=null;tab='devices';
@@ -157,12 +160,14 @@ function detail(r){
     '<p>'+esc(!r.shot&&board.now-r.started>=90*86400000?'Срок хранения снимков истёк.':r.note)+'</p>');
 }
 function device(s){
-  const c=s.config;
+  const c=s.config,owner=board.role==='owner';
   modal('SIM-карта',name(s)+deviceStatus(s)+
     (c?'<h3>Расписание</h3><p>'+esc(timing(c))+'</p>'+line('Часовой пояс',c.zone)+
     line('Снимки',c.shots?'Включены':'Выключены')+'<h3>Сайты</h3><ul>'+c.sites.map(u=>'<li>'+esc(u)+'</li>').join('')+'</ul><p>Изменения доступны только на телефоне.</p>':'')+
-    (s.paired?'':'<button id="renew" class="primary">Получить новый код</button>')+
-    '<button id="revoke" class="danger">'+(s.paired?'Отключить SIM':'Отменить приглашение')+'</button>');
+    (owner&&!s.paired?'<button id="renew" class="primary">Получить новый код</button>':'')+
+    (owner?'<button id="revoke" class="danger">'+(s.paired?'Отключить SIM':'Отменить приглашение')+'</button>':
+      s.paired?'':'<p>Если нужен новый код для этой SIM, обратитесь к владельцу.</p>'));
+  if(!owner)return;
   if(!s.paired)byId('renew').onclick=e=>action(e.currentTarget,()=>issue({sim:s.id},full(s)));
   byId('revoke').onclick=()=>{
     modal(s.paired?'Отключить SIM?':'Отменить приглашение?',name(s)+'<p>Новые данные приниматься не будут. История сохранится. Для повторного подключения понадобится новый код.</p><button class="danger" id="confirm">Подтвердить</button>');
@@ -192,12 +197,42 @@ async function issue(data,title){
   tab='devices';
   if(!dialog.open){await refresh();return}
   invite=reply;
-  modal('Подключение SIM','<div class="qr"><h3>'+esc(title)+'</h3><p>Одноразовый код · до '+stamp(reply.expires)+' МСК</p><img src="'+reply.qr+'" alt="QR-код для привязки SIM"></div><div class="pair-code"><strong>'+reply.code+'</strong><button id="copy">Копировать код</button></div><p>Откройте QR-код камерой телефона или введите код в «Расписание → Общий мониторинг». Подтвердите подключение в приложении версии 1.5 или новее.</p><button id="copyPair">Скопировать ссылку для коллеги</button>');
+  modal('Подключение SIM','<div class="qr"><h3>'+esc(title)+'</h3><p>Одноразовый код · до '+stamp(reply.expires)+' МСК</p><img src="'+reply.qr+'" alt="QR-код для привязки SIM"></div><div class="pair-code"><strong>'+reply.code+'</strong><button id="copy">Копировать код</button></div><p>Откройте QR-код камерой телефона или введите код в «Расписание → Общий мониторинг». Подтвердите подключение в приложении версии 1.5 или новее.</p><button id="copyPair">Скопировать ссылку для привязки SIM</button>');
   const copy=(el,text)=>el.onclick=async()=>{try{await navigator.clipboard.writeText(text);el.textContent='Скопировано'}catch{error('Скопируйте 12 знаков кода вручную.')}};
   copy(byId('copy'),reply.code);copy(byId('copyPair'),reply.link);
   await refresh();
 }
 byId('new').onclick=newDevice;
+function showTeam(link,changed=false){
+  modal('Ссылка для коллег',
+    (changed?'<strong role="status">Новая ссылка готова. Старая больше не действует.</strong>':'')+
+    '<p>По этой ссылке коллеги сразу откроют таблицу. Они смогут смотреть результаты и снимки, скачивать Excel и добавлять SIM.</p>'+
+    '<p>Только вы можете отключать SIM на сайте и менять ссылку.</p>'+
+    '<input id="shareLink" aria-label="Ссылка для коллег" readonly>'+
+    '<button class="primary" id="copyTeam" aria-live="polite">'+icon('link')+'Скопировать ссылку</button>'+
+    '<div id="shareOptions"><p>Ссылка работает для всех, кому её переслали.</p>'+
+    '<button class="clean" id="rotate">Заменить ссылку</button></div>');
+  const input=byId('shareLink');
+  input.value=link;
+  input.onclick=()=>input.select();
+  byId('copyTeam').onclick=async e=>{
+    const btn=e.currentTarget;
+    try{await navigator.clipboard.writeText(link);btn.textContent='Ссылка скопирована'}
+    catch{input.select();error('Ссылка выделена. Скопируйте её вручную.')}
+  };
+  byId('rotate').onclick=()=>{
+    modal('Заменить ссылку для коллег?',
+      '<p>Старая ссылка перестанет работать. Коллегам придётся войти по новой. Подключённые телефоны продолжат отправлять отчёты.</p>'+
+      '<div class="actions"><button id="back">Отмена</button><button class="danger" id="replace">Заменить ссылку</button></div>');
+    byId('back').onclick=()=>showTeam(link);
+    byId('replace').onclick=e=>action(e.currentTarget,()=>teamLink(true));
+  };
+}
+async function teamLink(rotate){
+  const reply=await request('team',{rotate});
+  if(reply&&board?.role==='owner'&&(!rotate||byId('replace')))showTeam(reply.link,rotate);
+}
+byId('share').onclick=e=>action(e.currentTarget,()=>teamLink(false));
 byId('export').onclick=()=>{
   modal('Отчёт Excel','<form id="period"><label>С какой даты<input type="date" name="date" min="2000-01-01" max="'+today()+'" value="'+d.value+'" required></label><label>По какую дату<input type="date" name="end" min="2000-01-01" max="'+today()+'" value="'+d.value+'" required></label><p>Все SIM за выбранные дни по московскому времени. В файле указаны время телефона и часовой пояс.</p><button class="primary">Скачать .xlsx</button></form>');
   byId('period').onsubmit=e=>{
@@ -213,17 +248,19 @@ byId('previous').onclick=()=>{d.stepDown();d.onchange()};
 byId('today').onclick=()=>{keepToday=true;refresh()};
 byId('reload').onclick=refresh;
 byId('leave').onclick=e=>action(e.currentTarget,async()=>{
-  if(await request('logout',{}))gate('Вы вышли. Для входа используйте закрытую ссылку.');
+  if(await request('logout',{}))gate('Вы вышли. Чтобы вернуться, откройте ссылку для входа.');
 });
-async function login(key){
-  if(await request('login',{key}))await refresh();
+async function login(params){
+  const team=params.get('team'),key=params.get('key');
+  if(!team&&!key)throw Error('Для входа нужна ссылка на таблицу.');
+  if(await request('login',team?{team}:{key}))await refresh();
 }
 byId('enter').onsubmit=e=>{
   e.preventDefault();
   const raw=e.target.elements.key.value.trim();
   e.target.reset();
-  const key=raw.includes('#')?new URLSearchParams(raw.split('#')[1]).get('key'):raw;
-  action(e.target.querySelector('button'),()=>login(key));
+  const params=raw.includes('#')?new URLSearchParams(raw.split('#')[1]):new URLSearchParams({key:raw});
+  action(e.target.querySelector('button'),()=>login(params));
 };
 async function start(){
   const code=fragment.get('pair');
@@ -234,10 +271,9 @@ async function start(){
     byId('manual').textContent=code;
     return;
   }
-  const key=fragment.get('key');
-  fragment.delete('key');
-  if(key){
-    try{await login(key)}catch{gate('Вход недоступен. Откройте ссылку повторно.')}
+  if(fragment.has('key')||fragment.has('team')){
+    try{await login(fragment)}catch{gate('Вход недоступен. Откройте ссылку повторно.')}
+    finally{fragment.delete('key');fragment.delete('team')}
   }else await refresh();
   setInterval(()=>{if(board&&!document.hidden)refresh()},20000);
   document.addEventListener('visibilitychange',()=>{if(board&&!document.hidden)refresh()});

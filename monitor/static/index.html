@@ -13,6 +13,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
  <symbol id="pulse" viewBox="0 0 24 24"><path d="M1 13h6l3-9 4 16 3-10 2 3h4"/></symbol>
  <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+ <symbol id="link" viewBox="0 0 24 24"><path d="m9 15 6-6M10 6l2-2a5.66 5.66 0 0 1 8 8l-2 2M14 18l-2 2a5.66 5.66 0 0 1-8-8l2-2"/></symbol>
  <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
  <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/></symbol>
  <symbol id="sim" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/><rect x="8" y="11" width="8" height="7" rx="1"/><path d="M12 11v7m-4-4h8"/></symbol>
@@ -24,7 +25,7 @@
 <header><div class="wrap top">
  <div class="brand"><span><svg><use href="#pulse"/></svg></span>Пульс сайтов</div>
  <nav hidden><button data-tab="journal">Проверки</button><button data-tab="devices">SIM-карты</button></nav>
- <button id="leave" class="clean" hidden><svg><use href="#exit"/></svg>Выйти</button>
+ <div id="account" hidden><span id="role"></span><button id="leave" class="clean" aria-label="Выйти"><svg><use href="#exit"/></svg><span>Выйти</span></button></div>
 </div></header>
 <main class="wrap">
  <div id="notice" role="alert" hidden></div>
@@ -32,8 +33,8 @@
    <div class="mark"><svg><use href="#lock"/></svg></div>
    <h1>Общий мониторинг</h1>
    <p id="gateStatus" role="status">Проверяем доступ…</p>
-   <form id="enter" hidden><label>Ссылка для входа<input type="password" name="key" placeholder="Вставьте закрытую ссылку" required autocomplete="off"></label>
-   <button class="primary">Открыть мониторинг</button></form>
+   <form id="enter" hidden><label>Ссылка для входа<input type="password" name="key" placeholder="Вставьте ссылку, если она не открылась" required autocomplete="off"></label>
+   <button class="primary">Войти</button></form>
  </section>
  <section id="pairing" class="panel access" hidden>
    <div class="mark"><svg><use href="#sim"/></svg></div><h1>Подключение SIM</h1>
@@ -45,7 +46,7 @@
  </section>
  <section id="content" hidden>
    <div class="heading"><div><h1 id="pageTitle">Проверки</h1><p id="summary"></p></div>
-     <div class="actions"><button id="export"><svg><use href="#down"/></svg>Excel</button><button id="new" class="primary"><svg><use href="#plus"/></svg>Добавить SIM</button></div>
+     <div class="actions"><button id="share" hidden><svg><use href="#link"/></svg>Ссылка для коллег</button><button id="export"><svg><use href="#down"/></svg>Excel</button><button id="new" class="primary"><svg><use href="#plus"/></svg>Добавить SIM</button></div>
    </div>
    <div id="warnings" role="status"></div>
    <section class="panel records">

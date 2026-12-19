@@ -30,7 +30,14 @@ nav{gap:4px}
 nav button,header .clean{background:transparent;border:none;color:#c6e4df}
 nav button[aria-current=page]{background:#295759;color:white}
 nav button:hover,#leave:hover{background:#214d50}
-#leave{margin-left:auto;color:#ddf0eb}
+#account{margin-left:auto;display:flex;align-items:center;gap:14px}
+#role{color:#b0ecdb;font-size:13px;font-weight:550}
+#leave{color:#ddf0eb}
+#shareLink{font:14px/1.6 ui-monospace,monospace;background:var(--paper)}
+#shareOptions{border-top:1px solid var(--line);padding-top:10px}
+#shareOptions p{font-size:13px}
+#shareOptions button{padding-left:0;color:var(--dim)}
+#shareOptions button:hover{color:var(--red);background:transparent}
 h1,h2,h3,p{margin:0}
 h1{font-size:32px;line-height:1.2;letter-spacing:-1px;font-weight:650}
 h2{font-size:22px;letter-spacing:-.6px}
@@ -101,13 +108,14 @@ form p,dialog p{font-size:14px}
 #modalBody ul{margin:0;padding-left:17px;font-size:14px}
 #modalBody .actions{justify-content:flex-end}
 @media(max-width:890px){th,td{padding-left:11px;padding-right:11px}.symbol{display:none}.last{width:11%}.slot{width:18%}.who{width:22%}.target{width:23%}.value{width:26%}.top{gap:26px}}
-@media(max-width:700px){
+@media(max-width:760px){
  .top{flex-wrap:wrap;gap:5px 14px;padding-block:12px}
  .brand{font-size:18px}.brand span{height:34px;width:34px}
  nav{order:3;flex:0 0 100%;margin-top:5px}
  nav button{flex:1}
  h1{font-size:27px}.heading{margin:23px 0 17px;gap:14px}
  .heading .actions{width:100%}.heading .actions button{flex:auto}
+ #account{gap:6px}
  .toolbar{padding:12px;gap:6px}
  #dates{flex:auto;min-width:0;max-width:250px}#dates input{flex:1;min-width:0;width:100%;font-size:14px}#dates button{min-width:32px}
  #refresh{margin-left:3px;flex-basis:100%}
@@ -129,5 +137,10 @@ form p,dialog p{font-size:14px}
  .empty{padding:35px 20px}
  dialog{padding:18px}
  button,.button{min-height:44px}
+}
+@media(max-width:480px){
+ #leave span{display:none}
+ #leave{width:40px}
+ #share{order:3;flex-basis:100%}
 }
 @media(max-width:370px){.toolbar{padding:9px}.heading .actions{gap:6px}.actions button{padding:8px 10px}.journal td:nth-child(3){font-size:13px}.top{gap:4px}.brand{font-size:16px}.name{gap:5px}#today{font-size:12px;padding:5px}.foot{flex-wrap:wrap}}
