@@ -21,8 +21,14 @@ public final class CheckJob extends JobService {
             return false;
         }
         current = params;
+        if (AlarmCheckService.observe(planned, () -> {
+            if (current != params) return;
+            current = null;
+            jobFinished(params, Scheduler.matches(this, id, planned));
+        })) return true;
         active = true;
-        task = Runner.start(this, planned, success -> {
+        CheckTrace.event(this, "Проверка запущена планировщиком по плану " + CheckTrace.time(planned));
+        task = Runner.start(this, planned, android.os.Build.VERSION.SDK_INT >= 28 ? params.getNetwork() : null, success -> {
             if (current != params) return;
             current = null;
             active = false;
@@ -37,7 +43,9 @@ public final class CheckJob extends JobService {
         if (current != null && current.getJobId() == params.getJobId()) {
             current = null;
             active = false;
-            if (task != null) task.cancel(true);
+            if (task == null) return Scheduler.matches(this, params.getJobId(), params.getExtras().getLong("due"));
+            CheckTrace.event(this, "Android прервал фоновую задачу");
+            task.cancel(true);
             task = null;
             if (android.os.Build.VERSION.SDK_INT >= 31
                     && params.getStopReason() == JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY

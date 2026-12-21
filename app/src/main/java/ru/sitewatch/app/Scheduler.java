@@ -12,7 +12,7 @@ import android.os.Build;
 import android.os.PersistableBundle;
 import java.time.ZoneId;
 
-/** A persisted one-off job, calculated in local time. No polling and no exact alarm. */
+/** A user-scheduled alarm, with a persistent job as a fallback for the same slot. */
 final class Scheduler {
     private static final int A = 1701, B = 1702;
     private static final String DUE = "due";
@@ -55,26 +55,59 @@ final class Scheduler {
         return planned > 0 && due(c) == planned && prefs(c).getInt("id", 0) == id && read(c).enabled;
     }
 
-    // The usual job.delay alarm need not wake a sleeping phone. A single inexact
-    // signal gives Android a chance to deliver this user-visible check sooner.
-    // The persisted job remains the fallback if the signal is deferred.
-    private static void setWakeup(Context c, long due) {
-        Intent intent = new Intent(c, ClockReceiver.class).setAction(WAKE);
-        PendingIntent signal = PendingIntent.getBroadcast(c, 0, intent,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        AlarmManager alarms = c.getSystemService(AlarmManager.class);
+    static boolean exactAllowed(Context c) {
+        if (Build.VERSION.SDK_INT < 31) return true;
         try {
-            if (due == 0) alarms.cancel(signal);
-            else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, signal);
-        } catch (SecurityException | IllegalStateException ignored) {
-            // Restricted devices may deny alarms. The job still has its own schedule.
+            AlarmManager alarms = c.getSystemService(AlarmManager.class);
+            return alarms != null && alarms.canScheduleExactAlarms();
+        } catch (SecurityException | IllegalStateException unavailable) {
+            return false;
         }
     }
 
-    static void wake(Context c) {
+    private static PendingIntent signal(Context c, long due, boolean exact) {
+        Intent intent = new Intent(c, ClockReceiver.class).setAction(WAKE)
+                .putExtra(DUE, due).putExtra("exact", exact);
+        return PendingIntent.getBroadcast(c, 0, intent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private static void setWakeup(Context c, long due) {
+        AlarmManager alarms = c.getSystemService(AlarmManager.class);
+        if (due > 0) {
+            try {
+                if (exactAllowed(c)) {
+                    alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, signal(c, due, true));
+                    return;
+                }
+            } catch (SecurityException | IllegalStateException ignored) {
+                // Access can be revoked while the plan is being installed.
+                CheckTrace.event(c, "Точный сигнал отклонён системой");
+            }
+        }
+        try {
+            if (due == 0) alarms.cancel(signal(c, 0, false));
+            else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, signal(c, due, false));
+        } catch (SecurityException | IllegalStateException ignored) {
+            CheckTrace.event(c, "Сигнал недоступен. Осталась резервная задача");
+        }
+    }
+
+    static void wake(Context c, Intent signal) {
         int id = prefs(c).getInt("id", 0);
-        long due = due(c);
-        if (!matches(c, id, due) || due > System.currentTimeMillis() || CheckJob.running()) return;
+        long due = signal.getLongExtra(DUE, 0);
+        if (!matches(c, id, due) || due > System.currentTimeMillis()) return;
+        boolean exact = signal.getBooleanExtra("exact", false);
+        CheckTrace.event(c, (exact ? "Точный сигнал" : "Неточный сигнал") + " по плану " + CheckTrace.time(due));
+        if (CheckJob.running() || AlarmCheckService.runningFor(due)) return;
+        // Android 12+ permits this background start only for an exact alarm
+        // requested by the user. An inexact alarm stays on the job path.
+        if ((exact || Build.VERSION.SDK_INT < 31) && AlarmCheckService.request(c, id, due)) return;
+        accelerate(c, id, due);
+    }
+
+    static void accelerate(Context c, int id, long due) {
+        if (!matches(c, id, due) || CheckJob.running()) return;
         JobScheduler js = c.getSystemService(JobScheduler.class);
         // Android may already be binding the original job as the signal arrives.
         // A separate ID keeps its delayed stop callback away from the new run.
@@ -84,7 +117,8 @@ final class Scheduler {
             // A network constraint lets expedited jobs use data during Doze.
             // The original job keeps an offline deadline until this one starts.
             if (Build.VERSION.SDK_INT >= 31) job.setExpedited(true);
-            js.schedule(job.build());
+            if (js.schedule(job.build()) != JobScheduler.RESULT_SUCCESS)
+                CheckTrace.event(c, "Ожидаем резервную задачу Android");
         } catch (IllegalArgumentException | IllegalStateException | SecurityException ignored) {
             // If quota is exhausted or acceleration unavailable, keep the original job.
         }
@@ -117,7 +151,8 @@ final class Scheduler {
         if (target == 0 || resetClock) target = plan.next(now, ZoneId.systemDefault());
         JobInfo existing = js.getPendingJob(id);
         if (!resetClock && existing != null && existing.getExtras().getLong(DUE) == target
-                && existing.getExtras().getBoolean("mobileOnly")) {
+                && existing.getExtras().getBoolean("mobileOnly")
+                && (target <= now || existing.getExtras().getBoolean("alarmFirst") == exactAllowed(c))) {
             if (target > now) setWakeup(c, target);
             return true;
         }
@@ -133,11 +168,22 @@ final class Scheduler {
         return put(c, c.getSystemService(JobScheduler.class), id == A ? B : A, next);
     }
 
+    static void finishAlarm(Context c, int id, long previous, boolean watched) {
+        if (!matches(c, id, previous)) return;
+        if (!finish(c, id, previous)) {
+            CheckTrace.event(c, "Не удалось назначить следующий запуск. Осталась резервная задача");
+        } else if (!watched) {
+            // Cancel only the completed slot. An observing job finishes via its own callback.
+            c.getSystemService(JobScheduler.class).cancel(id);
+        }
+    }
+
     private static JobInfo.Builder baseJob(Context c, int id, long due, boolean fast) {
         PersistableBundle extras = new PersistableBundle();
         extras.putLong(DUE, due);
         // Runner explicitly requests cellular, independent of the default network.
         extras.putBoolean("mobileOnly", true);
+        extras.putBoolean("alarmFirst", !fast && exactAllowed(c));
         extras.putBoolean("fast", fast);
         return new JobInfo.Builder(id, new ComponentName(c, CheckJob.class))
                 .setExtras(extras)
@@ -150,12 +196,16 @@ final class Scheduler {
         long delay = Math.max(0, due - System.currentTimeMillis());
         JobInfo.Builder builder = baseJob(c, id, due, false);
         // The deadline lets the app report a missed mobile test even if completely offline.
-        JobInfo job = builder.setMinimumLatency(delay).setOverrideDeadline(delay + 90_000).build();
+        // Give the alarm a head start. Keep a second trigger even if the
+        // vendor drops the alarm or the system revokes exact-alarm access.
+        long fallback = delay > 0 && exactAllowed(c) ? 45_000L : 0L;
+        JobInfo job = builder.setMinimumLatency(delay + fallback).setOverrideDeadline(delay + 90_000).build();
         try {
             if (js.schedule(job) != JobScheduler.RESULT_SUCCESS) return false;
         } catch (IllegalStateException | SecurityException ex) { return false; }
         prefs(c).edit().putLong(DUE, due).putInt("id", id).apply();
         setWakeup(c, delay > 0 ? due : 0);
+        CheckTrace.event(c, "Задание назначено на " + CheckTrace.time(due));
         return true;
     }
 

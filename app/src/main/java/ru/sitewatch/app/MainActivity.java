@@ -115,6 +115,7 @@ public final class MainActivity extends Screen {
 
     @Override public void onResume() {
         super.onResume();
+        CheckTrace.event(this, "Приложение на экране");
         schedulerError = !Scheduler.sync(this, false);
         Runner.listener = () -> { if (!inDetail() && tab != 2) render(); };
         Sync.listener = monitor::refresh;
@@ -432,6 +433,8 @@ public final class MainActivity extends Screen {
         put(batteryRow, symbol(R.drawable.ic_arrow, MUTED), 18, 18, 5, 0, 0);
         text(battery, BatteryGuide.hint(this), 14, MUTED, false, 7);
         tap(battery, 18, () -> BatteryGuide.show(this));
+        line(battery, button("Диагностика проверок", R.drawable.ic_clock, PAPER, GREEN,
+                () -> CheckTrace.show(this)), 10);
         LinearLayout network = panel(body, 12);
         text(network, "Только мобильная сеть", 17, INK, true, 0);
         text(network, "Для сайтов и снимков используется SIM, выбранная в Android для интернета. Wi‑Fi можно оставить включённым. Без мобильной сети в журнале появится пропуск. VPN может блокировать прямое подключение.", 14, MUTED, false, 7);

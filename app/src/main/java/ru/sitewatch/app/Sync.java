@@ -32,6 +32,7 @@ import javax.net.ssl.HttpsURLConnection;
 /** One opt-in server binding. Network operations never run in a database transaction. */
 final class Sync {
     private static final String API = "https://felgon.ru/monitor/api/";
+    private static final long REPORT_WAIT_MS = 45_000;
     private static final int OFF = 0, ACTIVE = 1, REAUTH = 2, LEAVING = 3;
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     static Runnable listener;
@@ -51,7 +52,7 @@ final class Sync {
 
     static final class State {
         final boolean paired, reauth, disconnecting;
-        final String operator, location, label, error;
+        final String operator, location, label, error, session;
         final int pending;
         final long lastSent;
 
@@ -63,6 +64,7 @@ final class Sync {
             location = c.getString(2);
             label = c.getString(3);
             lastSent = c.getLong(4);
+            session = c.getString(8);
             pending = c.getInt(5);
             error = !c.getString(6).isEmpty() ? c.getString(6)
                     : c.getInt(7) != 0 ? "Сервер отклонил данные. Проверьте настройки и повторите отправку." : "";
@@ -72,7 +74,7 @@ final class Sync {
     static State state(Context c) {
         try (Cursor row = Store.get(c).getReadableDatabase().rawQuery(
                 "SELECT mode, operator, location, label, lastSent, (SELECT count(*) FROM uploads),"
-                        + " error, pending<0 OR EXISTS(SELECT 1 FROM uploads WHERE rejected=1) FROM monitor", null)) {
+                        + " error, pending<0 OR EXISTS(SELECT 1 FROM uploads WHERE rejected=1), session FROM monitor", null)) {
             row.moveToFirst();
             return new State(row);
         }
@@ -120,7 +122,7 @@ final class Sync {
                     done(callback, "Сначала отключите прежнюю привязку.");
                     return;
                 }
-                JSONObject reply = post(c, "pair", null, new JSONObject().put("code", code.trim()));
+                JSONObject reply = post(c, null, "pair", null, new JSONObject().put("code", code.trim()));
                 String token = reply.getString("token");
                 if (!token.matches("[!-~]{1,2048}") || token.equals("null")) throw new IOException();
                 SQLiteDatabase db = Store.get(c).getWritableDatabase();
@@ -231,7 +233,37 @@ final class Sync {
         try { if (!pending(c)) return; }
         catch (RuntimeException unavailable) { return; }
         reserve(c);
-        send(c, null);
+        send(c, null, null);
+    }
+
+    // Called only on Runner's worker thread, after the temporary cellular binding ends.
+    static void finishBatch(Context c, Network assigned) {
+        try {
+            State before = state(c);
+            if (!before.paired || before.disconnecting) return;
+            if (before.pending > 0 && !before.reauth && pending(c))
+                CheckTrace.event(c, "Отправляем отчёты · " + before.pending);
+            ReportDelivery.await(() -> submit(c, assigned, null, false), () -> pending(c),
+                    () -> UploadJob.retrySoon(c), REPORT_WAIT_MS);
+            if (before.pending > 0 || before.reauth) traceDelivery(c);
+        } catch (RuntimeException unavailable) {
+            // Upload failures do not undo a successful local measurement.
+            reserve(c);
+            CheckTrace.event(c, "Сбой отправки отчётов");
+        }
+    }
+
+    private static void traceDelivery(Context c) {
+        State s = state(c);
+        if (!s.paired || s.disconnecting) return;
+        if (s.reauth) CheckTrace.event(c, "Отправка остановлена. Нужна повторная привязка");
+        else if (pending(c)) CheckTrace.event(c, s.pending == 0 ? "Настройки в очереди на отправку"
+                : "Отправка в очереди · отчётов " + s.pending);
+        else if (s.pending > 0 || !s.error.isEmpty()) CheckTrace.event(c, "Сбой отправки отчётов");
+        else if (s.lastSent != 0) {
+            CheckTrace.event(c, "Отчёты доставлены");
+            new Handler(Looper.getMainLooper()).post(() -> ResultNotifications.delivered(c, s.session));
+        }
     }
 
     private static final class Request {
@@ -295,9 +327,14 @@ final class Sync {
         } finally { db.endTransaction(); }
     }
 
-    static Future<?> send(Context context, Runnable complete) {
+    static Future<?> send(Context context, Network assigned, Runnable complete) {
+        return submit(context, assigned, complete, true);
+    }
+
+    private static Future<?> submit(Context context, Network assigned, Runnable complete, boolean traceReports) {
         Context c = context.getApplicationContext();
         return worker.submit(() -> {
+            boolean attemptedReport = false;
             try {
                 SQLiteDatabase db = Store.get(c).getWritableDatabase();
                 long deadline = SystemClock.elapsedRealtime() + 90_000;
@@ -308,7 +345,8 @@ final class Sync {
                     if (!request.action.equals("unpair") && !request.session.equals(session(db))) continue;
                     int code = 200;
                     try {
-                        JSONObject reply = post(c, request.action, request.token, request.body);
+                        if (request.action.equals("result")) attemptedReport = true;
+                        JSONObject reply = post(c, assigned, request.action, request.token, request.body);
                         if (!reply.optBoolean("ok")) throw new IOException();
                     } catch (HttpError failure) {
                         if (!failure.permanent()) throw failure;
@@ -323,8 +361,14 @@ final class Sync {
                                     + " WHERE mode IN (" + ACTIVE + "," + LEAVING + ")");
                 } catch (RuntimeException ignored) { }
             } finally {
-                changed();
-                if (complete != null) new Handler(Looper.getMainLooper()).post(complete);
+                try {
+                    // Report late delivery from a retry job or app resume too.
+                    // The blocking path records its own outcome, including a timeout.
+                    if (traceReports && attemptedReport) traceDelivery(c);
+                } finally {
+                    changed();
+                    if (complete != null) new Handler(Looper.getMainLooper()).post(complete);
+                }
             }
         });
     }
@@ -337,12 +381,12 @@ final class Sync {
         }
     }
 
-    private static JSONObject post(Context c, String action, String token, JSONObject payload)
+    private static JSONObject post(Context c, Network assigned, String action, String token, JSONObject payload)
             throws IOException, JSONException {
         ConnectivityManager manager = c.getSystemService(ConnectivityManager.class);
-        Network active = manager.getActiveNetwork();
-        if (active == null || manager.getBoundNetworkForProcess() != null) throw new IOException();
-        // Explicit default internet, independent of the renderer's temporary cellular binding.
+        // Never send a report on a measurement-only SIM or a stale pre-VPN route.
+        Network active = ReportDelivery.network(manager.getActiveNetwork(), assigned,
+                manager.getBoundNetworkForProcess() != null);
         HttpsURLConnection http = (HttpsURLConnection) active.openConnection(new URL(API + action));
         try {
             http.setInstanceFollowRedirects(false);
